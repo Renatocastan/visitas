@@ -3,7 +3,7 @@ import { supabase } from "./supabaseClient";
 import WhatsAppPanel from "./WhatsAppPanel";
 import { RefreshCw, Bell, Plus, Users, CalendarDays, ListChecks, BarChart3, Home, Save, X, Trash2, MapPin, Upload, Image as ImageIcon, Navigation, ClipboardCheck, FileText, Copy, ExternalLink, Download, MessageCircle } from "lucide-react";
 
-const APP_VERSION = "Castan Realtime v3.5.35-whatsapp-piloto";
+const APP_VERSION = "Castan Realtime v3.5.36-confirmacao-fotos";
 const VAPID_PUBLIC_KEY = "BN8EYhou9ichV7diogwMSgXFvDGMvnBq2VDErWy-K5PWmdp1auRYMejBDmB0i070fa2G6j3YD16Yqb2tjLISCEI";
 
 const VISITOWN_ID = "__visitown__";
@@ -580,6 +580,13 @@ function urlBase64ToUint8Array(base64String){
 }
 
 export default function App(){
+  const photoToken=new URLSearchParams(window.location.search).get("confirmar_fotos");
+  // A página de fotos não monta a agenda nem carrega tabelas internas.
+  if(photoToken!==null)return <ConfirmacaoFotosPublica token={photoToken}/>;
+  return <AgendaApp/>;
+}
+
+function AgendaApp(){
   const paramsPublicos = new URLSearchParams(window.location.search);
   const fichaPublicaToken = paramsPublicos.get("ficha");
   const confirmacaoVisitaToken = paramsPublicos.get("confirmar_visita");
@@ -5459,6 +5466,47 @@ function VisitModal({f,setF,onClose,onSave,onDelete,onCancelVisit,isAdmin,isGest
 }
 
 
+
+function ConfirmacaoFotosPublica({token}){
+  const [record,setRecord]=useState(null);
+  const [loading,setLoading]=useState(true);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [invalid,setInvalid]=useState(false);
+  useEffect(()=>{
+    let alive=true;
+    (async()=>{
+      const {data,error}=await supabase.rpc("castan_wa_photo",{p_token:token,p_confirm:false});
+      if(!alive)return;
+      setLoading(false);
+      if(error){setError("Não foi possível consultar o agendamento. Tente atualizar a página.");return;}
+      if(!data){setInvalid(true);return;}
+      setRecord(data);
+    })();
+    return ()=>{alive=false;};
+  },[token]);
+  async function confirmar(){
+    if(busy)return;
+    setBusy(true);setError("");
+    const {data,error}=await supabase.rpc("castan_wa_photo",{p_token:token,p_confirm:true});
+    setBusy(false);
+    if(error){setError("Não foi possível registrar a confirmação. Tente novamente.");return;}
+    if(!data){setRecord(null);setInvalid(true);return;}
+    setRecord(data);
+  }
+  const confirmed=record?.status==="confirmada";
+  return <div className="confirmacao-publica-shell"><div className={"confirmacao-publica-card"+(confirmed?" success":"")}>
+    <div className="confirmacao-brand">CASTAN IMÓVEIS</div>
+    {loading?<p>Carregando agendamento de fotos...</p>:invalid?<><h1>Agendamento indisponível</h1><p>O link expirou, o agendamento foi alterado ou não está mais disponível. Entre em contato com a Castan.</p></>:record?<>
+      {confirmed&&<div className="confirmacao-icon">✓</div>}
+      <h1>{confirmed?"Fotos confirmadas!":"Confirme o agendamento de fotos"}</h1>
+      <p>{confirmed?"Obrigado! O agendamento de fotos do seu imóvel foi confirmado na agenda da Castan.":"Precisamos confirmar o horário reservado para as fotos de anúncio do seu imóvel."}</p>
+      <div className="confirmacao-detalhes"><strong>Imóvel {record.property||"—"}</strong><span>{String(record.date||"").split("-").reverse().join("/")} às {record.time}</span></div>
+      {!confirmed&&<><div className="confirmacao-actions"><button className="confirmacao-btn confirmar" disabled={busy} onClick={confirmar}>{busy?"Confirmando…":"Confirmar agendamento de fotos"}</button></div><p>Se precisar alterar o horário, responda à mensagem da Castan pelo WhatsApp.</p></>}
+    </>:null}
+    {error&&<p role="alert">{error}</p>}
+  </div></div>;
+}
 
 function ConfirmacaoVisitaPublica({token}){
   const [visita,setVisita]=useState(null);

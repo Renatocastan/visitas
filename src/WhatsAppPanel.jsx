@@ -27,7 +27,7 @@ export default function WhatsAppPanel({usuarios}){
     const seq=++requestRef.current;
     try{
       const result=await call(c,"list");
-      if(seq===requestRef.current){setSnapshot(result);setError("");}
+      if(seq===requestRef.current){setSnapshot(result);}
       return result;
     }catch(e){
       if(seq===requestRef.current){setSnapshot(null);setError(e.message);}
@@ -41,7 +41,7 @@ export default function WhatsAppPanel({usuarios}){
   },[credential,refresh]);
   async function unlock(e){
     e.preventDefault();
-    setBusy(true);
+    setBusy(true);setError("");
     const c=code.trim().toLowerCase();
     const result=await refresh(c);
     if(result){setCredential(c);setCode("");}
@@ -88,7 +88,13 @@ export default function WhatsAppPanel({usuarios}){
         </article>)}</div>
       </div>
       <div className="wa-card"><h3>Automações</h3><p>Eventos novos após ativação. Lembrete de visita não confirmada: cerca de duas horas antes, no mesmo dia.</p>
-        {Object.entries(events).map(([id,label])=><label key={id} className="wa-rule"><span>{label}</span><input type="checkbox" aria-label={label} checked={!!snapshot.rules?.[id]} disabled={busy||!snapshot.admin} onChange={e=>action("rule",{event:id,enabled:e.target.checked})}/></label>)}
+        {Object.entries(events).map(([id,label])=>{
+          const enabled=!!snapshot.rules?.[id];
+          return <div className="wa-rule" key={id} style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,padding:"12px 0",borderBottom:"1px solid #e6ebee"}}>
+            <span>{label} — <strong>{enabled?"Ativa":"Desativada"}</strong></span>
+            {snapshot.admin&&<button type="button" className={enabled?"btn ghost":"btn primary"} disabled={busy} onClick={()=>action("rule",{event:id,enabled:!enabled})}>{enabled?"Desativar":"Ativar"}</button>}
+          </div>;
+        })}
       </div>
       <div className="wa-card"><h3>Histórico dos últimos 50 eventos</h3>
         {!snapshot.jobs.length?<p>Nenhum evento registrado.</p>:<div className="wa-overflow"><table className="wa-table"><thead><tr><th>Colaborador</th><th>Evento</th><th>Programado</th><th>Resultado</th></tr></thead><tbody>{snapshot.jobs.map(j=><tr key={j.id}><td>{name(j.user_id)}</td><td>{events[j.event]}</td><td>{datetime(j.due_at)}</td><td>{jobStates[j.status]||j.status}{j.finished_at&&<small>{datetime(j.finished_at)}</small>}</td></tr>)}</tbody></table></div>}
