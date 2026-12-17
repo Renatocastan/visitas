@@ -5,7 +5,7 @@ import FeedbackVoz from "./FeedbackVoz";
 import {reservaEmConflito,ordenarBloqueiosRecentes,minutoHora} from "./agendaReservas.mjs";
 import { RefreshCw, Bell, Plus, Users, CalendarDays, ListChecks, BarChart3, Home, Save, X, Trash2, MapPin, Upload, Image as ImageIcon, Navigation, ClipboardCheck, FileText, Copy, ExternalLink, Download, MessageCircle } from "lucide-react";
 
-const APP_VERSION = "Castan Realtime v3.5.38-agenda-fechamento";
+const APP_VERSION = "Castan Realtime v3.5.39-metas-periodo";
 const VAPID_PUBLIC_KEY = "BN8EYhou9ichV7diogwMSgXFvDGMvnBq2VDErWy-K5PWmdp1auRYMejBDmB0i070fa2G6j3YD16Yqb2tjLISCEI";
 
 const VISITOWN_ID = "__visitown__";
@@ -629,6 +629,9 @@ function AgendaApp(){
   const [reportStart,setReportStart]=useState(todayISO());
   const [reportEnd,setReportEnd]=useState(todayISO());
   const [metaDate,setMetaDate]=useState(todayISO());
+  const [metaMode,setMetaMode]=useState("day");
+  const [metaStart,setMetaStart]=useState(()=>todayISO().slice(0,7)+"-01");
+  const [metaEnd,setMetaEnd]=useState(todayISO());
   const [reportUser,setReportUser]=useState("all");
   const [reportSelected,setReportSelected]=useState([]);
   const [reportGenerated,setReportGenerated]=useState([]);
@@ -3635,8 +3638,9 @@ const visitasCanceladasBase=visitas
             </section>
 
             {(isAdmin||isGestor||isPre||isFechamento)&&<DailyGoals
-              date={metaDate} setDate={setMetaDate} visits={visitas}
-              users={usuarios.filter(u=>u.tipo==="pre_atendimento"&&u.ativo!==false)}
+              date={metaDate} setDate={setMetaDate} mode={metaMode} setMode={setMetaMode}
+              periodStart={metaStart} setPeriodStart={setMetaStart} periodEnd={metaEnd} setPeriodEnd={setMetaEnd}
+              visits={visitas} users={usuarios.filter(u=>u.tipo==="pre_atendimento"&&u.ativo!==false)}
               onlyUser={isPre?user.id:null}/>}
             <DashboardFilters
               dashboardPeriod={dashboardPeriod}
@@ -5091,28 +5095,81 @@ function FechamentoDetalheModal({detalhe,onClose}){
   </div>;
 }
 
-function DailyGoals({date,setDate,visits,users,onlyUser}){
-  const eligible=visits.filter(v=>v.data_visita===date&&contaMeta(v));
-  const team=eligible.filter(v=>users.some(u=>u.id===v.pre_atendimento_id)).length;
+// Dias úteis de segunda a sexta, inclusive as duas datas. UTC evita efeitos de
+// horário de verão; não há calendário de feriados/folgas neste módulo.
+function diasUteisMeta(inicio,fim){
+  const parse=data=>{
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(data||""))return NaN;
+    const t=Date.parse(data+"T00:00:00Z");
+    return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===data?t:NaN;
+  };
+  const ini=parse(inicio),end=parse(fim);
+  if(!Number.isFinite(ini)||!Number.isFinite(end)||end<ini)return null;
+  const dias=Math.floor((end-ini)/86400000)+1;
+  let uteis=Math.floor(dias/7)*5;
+  const primeiroDia=new Date(ini).getUTCDay();
+  for(let i=0;i<dias%7;i++){
+    const dia=(primeiroDia+i)%7;
+    if(dia>=1&&dia<=5)uteis++;
+  }
+  return uteis;
+}
+
+function DailyGoals({date,setDate,mode,setMode,periodStart,setPeriodStart,periodEnd,setPeriodEnd,visits,users,onlyUser}){
+  const inPeriod=mode==="period";
+  const start=inPeriod?periodStart:date;
+  const end=inPeriod?periodEnd:date;
+  const businessDays=inPeriod?diasUteisMeta(start,end):1;
+  const valid=businessDays!==null;
+  const eligible=valid?visits.filter(v=>v.data_visita>=start&&v.data_visita<=end&&contaMeta(v)):[];
+  const activeIds=new Set(users.map(u=>u.id));
+  const totals=new Map();
+  let team=0;
+  for(const visit of eligible){
+    if(!activeIds.has(visit.pre_atendimento_id))continue;
+    team++;
+    totals.set(visit.pre_atendimento_id,(totals.get(visit.pre_atendimento_id)||0)+1);
+  }
   const persons=users.filter(u=>!onlyUser||u.id===onlyUser);
   const shift=delta=>{const d=new Date((date||todayISO())+"T12:00:00");d.setDate(d.getDate()+delta);setDate(dateStr(d));};
-  const goal=(name,total,target,key)=> <div key={key} className={`daily-goal ${total>=target?"goal-achieved":"goal-pending"}`}>
-    <div className="daily-goal-head"><strong>{name}</strong><b>{total}/{target}</b></div>
-    <div className="daily-goal-track"><i style={{width:`${Math.min(100,total/target*100)}%`}}/></div>
-    <span>{total>=target?"Meta atingida":`Faltam ${target-total} visita(s)`}</span>
+  function periodoAtual(kind){
+    const hoje=todayISO();
+    if(kind==="week"){
+      const d=new Date(hoje+"T12:00:00");
+      d.setDate(d.getDate()-((d.getDay()+6)%7));
+      setPeriodStart(dateStr(d));
+    }else setPeriodStart(hoje.slice(0,7)+"-01");
+    setPeriodEnd(hoje);
+  }
+  const goal=(name,total,target,key)=> <div key={key} className={`daily-goal ${target===0?"":total>=target?"goal-achieved":"goal-pending"}`}>
+    <div className="daily-goal-head"><strong>{name}</strong><b>{target>0?`${total}/${target}`:total}</b></div>
+    <div className="daily-goal-track" aria-hidden="true"><i style={{width:`${target>0?Math.min(100,total/target*100):0}%`}}/></div>
+    <span>{target===0?"Sem meta no período":total>=target?"Meta atingida":`Faltam ${target-total} visita(s)`}</span>
   </div>;
-  return <Card title="Meta diária de visitas">
-    <div className="goal-date-controls">
-      <button className="btn ghost" onClick={()=>shift(-1)} aria-label="Dia anterior">‹</button>
+  return <Card title={inPeriod?"Meta de visitas no período":"Meta diária de visitas"}>
+    <div className="goal-date-controls" role="group" aria-label="Modo da meta">
+      <button type="button" className={inPeriod?"btn ghost":"btn primary"} aria-pressed={!inPeriod} onClick={()=>setMode("day")}>Dia</button>
+      <button type="button" className={inPeriod?"btn primary":"btn ghost"} aria-pressed={inPeriod} onClick={()=>setMode("period")}>Período</button>
+    </div>
+    {inPeriod?<div className="goal-date-controls" role="group" aria-label="Período de apuração">
+      <label>De <input type="date" aria-label="Início do período" value={periodStart} onChange={e=>setPeriodStart(e.target.value)}/></label>
+      <label>Até <input type="date" aria-label="Fim do período" value={periodEnd} onChange={e=>setPeriodEnd(e.target.value)}/></label>
+      <button type="button" className="btn ghost" onClick={()=>periodoAtual("week")}>Semana até hoje</button>
+      <button type="button" className="btn ghost" onClick={()=>periodoAtual("month")}>Mês até hoje</button>
+    </div>:<div className="goal-date-controls">
+      <button type="button" className="btn ghost" onClick={()=>shift(-1)} aria-label="Dia anterior">‹</button>
       <input type="date" aria-label="Data da meta" value={date} onChange={e=>setDate(e.target.value||todayISO())}/>
-      <button className="btn ghost" onClick={()=>shift(1)} aria-label="Próximo dia">›</button>
-      <button className="btn ghost" onClick={()=>setDate(todayISO())}>Hoje</button>
-    </div>
-    <div className="daily-goals-grid">
-      {goal("Meta da equipe",team,10,"team")}
-      {persons.map(u=>goal(u.nome,eligible.filter(v=>v.pre_atendimento_id===u.id).length,3,u.id))}
-    </div>
-    <p className="hint">Por data da visita: confirmadas, realizadas e etapas posteriores. Fotos, reservas, canceladas e não comparecimentos não contam. Meta da equipe: pré-atendimentos ativos.</p>
+      <button type="button" className="btn ghost" onClick={()=>shift(1)} aria-label="Próximo dia">›</button>
+      <button type="button" className="btn ghost" onClick={()=>setDate(todayISO())}>Hoje</button>
+    </div>}
+    {!valid?<p className="hint" role="alert">Informe um período válido (data inicial menor ou igual à final).</p>:<>
+      {inPeriod&&<p className="hint" aria-live="polite"><b>{businessDays} {businessDays===1?"dia útil":"dias úteis"}</b> · Meta acumulada: {10*businessDays} para a equipe e {3*businessDays} por colaborador.</p>}
+      <div className="daily-goals-grid">
+        {goal("Meta da equipe",team,10*businessDays,"team")}
+        {persons.map(u=>goal(u.nome,totals.get(u.id)||0,3*businessDays,u.id))}
+      </div>
+    </>}
+    <p className="hint">Por data da visita: confirmadas, realizadas e etapas posteriores. Fotos, reservas, canceladas e não comparecimentos não contam. Meta da equipe: pré-atendimentos ativos.{inPeriod?" No período, o total inclui visitas elegíveis de todas as datas selecionadas; a meta considera segunda a sexta, sem descontar feriados ou folgas.":""}</p>
   </Card>;
 }
 
