@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./supabaseClient";
-import { RefreshCw, Bell, Plus, Users, CalendarDays, ListChecks, BarChart3, Home, Save, X, Trash2, MapPin, Upload, Image as ImageIcon, Navigation, ClipboardCheck, FileText, Copy, ExternalLink, Download } from "lucide-react";
+import WhatsAppPanel from "./WhatsAppPanel";
+import { RefreshCw, Bell, Plus, Users, CalendarDays, ListChecks, BarChart3, Home, Save, X, Trash2, MapPin, Upload, Image as ImageIcon, Navigation, ClipboardCheck, FileText, Copy, ExternalLink, Download, MessageCircle } from "lucide-react";
 
-const APP_VERSION = "Castan Realtime v3.5.34-retorno-metas-relatorios";
+const APP_VERSION = "Castan Realtime v3.5.35-whatsapp-piloto";
 const VAPID_PUBLIC_KEY = "BN8EYhou9ichV7diogwMSgXFvDGMvnBq2VDErWy-K5PWmdp1auRYMejBDmB0i070fa2G6j3YD16Yqb2tjLISCEI";
 
 const VISITOWN_ID = "__visitown__";
@@ -3399,6 +3400,7 @@ const visitasCanceladasBase=visitas
     ["central",BarChart3,"Central"],
     ["relatorios",BarChart3,"Relatórios"],
     ...(canManageOwnerForms?[["fichas_proprietario",FileText,"Fichas proprietários"]]:[]),
+    ["whatsapp",MessageCircle,"WhatsApp"],
     ["equipe",Users,"Equipe"]
   ];
 
@@ -3538,6 +3540,7 @@ const visitasCanceladasBase=visitas
         <main className="content">
           <div className="sync">Última sincronização: {lastSync}</div>
 
+          {view==="whatsapp"&&<WhatsAppPanel key={user.id} usuarios={usuarios}/>}
           {view==="inicio"&&<>
             <section className="welcome-card">
               <div>
@@ -5579,7 +5582,7 @@ function ConfirmacaoVisitaPublica({token}){
       <div className="confirmacao-brand">CASTAN IMÓVEIS</div>
       <h1>Olá, {String(visita.cliente_nome||"").trim().split(/\s+/)[0]||"cliente"}! 😊</h1>
       <p className="confirmacao-intro">
-        Passando para confirmar sua visita ao imóvel hoje, às <strong>{String(visita.horario_visita||"").slice(0,5)}</strong>.
+        Passando para confirmar sua visita ao imóvel em <strong>{String(visita.data_visita||"").split("-").reverse().join("/")}</strong>, às <strong>{String(visita.horario_visita||"").slice(0,5)}</strong>.
       </p>
       <p className="confirmacao-question">Podemos confirmar sua presença?</p>
 

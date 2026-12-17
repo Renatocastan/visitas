@@ -71132,3 +71132,34 @@
 .report-option.selected{border-color:#306A98;background:#EDF6FF;color:#123B63}
 .report-picker-buttons button:disabled{opacity:.48;cursor:not-allowed}
 @media(max-width:520px){.daily-goals-grid,.report-options-grid{grid-template-columns:1fr}.report-filter-bar label{max-width:none;width:100%}.report-picker{padding:12px}.daily-goal-head b{font-size:20px}}
+
+/* Módulo WhatsApp v3.5.35 — estilos isolados */
+.wa-module{max-width:1200px;margin:0 auto;display:grid;gap:16px;color:inherit}
+.wa-module h2,.wa-module h3{margin:0;color:inherit}
+.wa-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.wa-heading h2{display:flex;align-items:center;gap:8px}
+.wa-module p{margin:7px 0 12px;line-height:1.45}
+.wa-notice{display:grid;gap:5px;border:1px solid #d9b66c;border-left:4px solid #bf8c28;background:#fff9e9;color:#684e1d;border-radius:9px;padding:14px}
+.wa-card{padding:18px;border:1px solid #dce2e5;border-radius:12px;background:#fff;color:#263740;box-shadow:0 3px 12px #182b3910;min-width:0}
+.wa-login{max-width:540px;display:grid;gap:12px}
+.wa-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;align-items:end}
+.wa-module label{display:grid;gap:5px;font-size:13px;font-weight:600}
+.wa-module input:not([type=checkbox]),.wa-module select{width:100%;min-height:40px;border:1px solid #cad4dc;border-radius:7px;padding:8px;color:#263740;background:white;box-sizing:border-box}
+.wa-accounts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}
+.wa-account{padding:14px;border:1px solid #dce2e5;border-radius:9px;min-width:0}
+.wa-state{font-size:12px;color:#85531c;background:#fff2db;border-radius:20px;padding:5px 8px}
+.wa-online{background:#e2f4e8;color:#185c36}
+.wa-qr{text-align:center;background:#f4f6f5;border-radius:9px;margin:8px 0;padding:12px}
+.wa-qr img{width:min(100%,260px);height:auto;background:white;display:block;margin:auto}
+.wa-actions{display:flex;gap:8px;flex-wrap:wrap}
+.wa-module .wa-rule{display:flex;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid #e6ebee}
+.wa-rule input{width:20px;height:20px;accent-color:#14733c}
+.wa-error{padding:12px;background:#fee9e7;color:#962f26;border-radius:8px;overflow-wrap:anywhere}
+.wa-code{padding:12px;background:#f2f7f3;border-radius:8px;margin-top:12px;display:grid;gap:8px}
+.wa-code code{overflow-wrap:anywhere;user-select:all}
+.wa-overflow{overflow:auto}
+.wa-table{border-collapse:collapse;width:100%;font-size:13px;text-align:left}
+.wa-table th,.wa-table td{padding:10px;border-bottom:1px solid #e1e7ea;white-space:nowrap}
+.wa-table td small{display:block;color:#63717a;margin-top:3px}
+.wa-muted{font-size:12px;color:#63717a}
+@media(max-width:600px){.wa-card{padding:13px}.wa-form{grid-template-columns:1fr}.wa-table{font-size:12px}.wa-module h2{font-size:20px}}
