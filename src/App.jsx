@@ -5,7 +5,7 @@ import FeedbackVoz from "./FeedbackVoz";
 import {reservaEmConflito,ordenarBloqueiosRecentes,minutoHora} from "./agendaReservas.mjs";
 import { RefreshCw, Bell, Plus, Users, CalendarDays, ListChecks, BarChart3, Home, Save, X, Trash2, MapPin, Upload, Image as ImageIcon, Navigation, ClipboardCheck, FileText, Copy, ExternalLink, Download, MessageCircle } from "lucide-react";
 
-const APP_VERSION = "Castan Realtime v3.5.37-agenda-feedback";
+const APP_VERSION = "Castan Realtime v3.5.38-agenda-fechamento";
 const VAPID_PUBLIC_KEY = "BN8EYhou9ichV7diogwMSgXFvDGMvnBq2VDErWy-K5PWmdp1auRYMejBDmB0i070fa2G6j3YD16Yqb2tjLISCEI";
 
 const VISITOWN_ID = "__visitown__";
@@ -605,6 +605,7 @@ function AgendaApp(){
   const [loginPassword,setLoginPassword]=useState("");
 
   const [view,setView]=useState("inicio");
+  const [fechamentoAgendaEscopo,setFechamentoAgendaEscopo]=useState("pendentes");
   const [loading,setLoading]=useState(true);
   const [lastSync,setLastSync]=useState("");
   const [modalVisit,setModalVisit]=useState(null);
@@ -1544,6 +1545,7 @@ function AgendaApp(){
     setCurrentUserId("");
     setLoginUserId("");
     setLoginPassword("");
+    setFechamentoAgendaEscopo("pendentes");
     setView("inicio");
   }
 
@@ -2376,7 +2378,7 @@ async function deleteVisit(id){
   const visibleVisits=useMemo(()=>{
     const q=String(searchTerm||"").toLowerCase().trim();
     return visitas.filter(v=>{
-      if(!canSeeAllVisits && !(v.created_by===user?.id || v.pre_atendimento_id===user?.id || v.mostrador_id===user?.id)) return false;
+      if(!canSeeAllVisits && !(isFechamento&&v.status==="concluida") && !(v.created_by===user?.id || v.pre_atendimento_id===user?.id || v.mostrador_id===user?.id)) return false;
       if(isContratos && !isContratoVisibleVisit(v)) return false;
       const preSelecionados=Array.isArray(filterPre)?filterPre:(filterPre&&filterPre!=="all"?[filterPre]:[]);
       const mostradoresSelecionados=Array.isArray(filterMostrador)?filterMostrador:(filterMostrador&&filterMostrador!=="all"?[filterMostrador]:[]);
@@ -2398,7 +2400,7 @@ async function deleteVisit(id){
       const bySearch=!q||haystack.includes(q);
       return byPre&&byMostrador&&byStatus&&bySearch;
     });
-  },[visitas,filterPre,filterMostrador,filterStatus,searchTerm,usuarios,isContratos,user?.id,canSeeAllVisits]);
+  },[visitas,filterPre,filterMostrador,filterStatus,searchTerm,usuarios,isContratos,isFechamento,user?.id,canSeeAllVisits]);
 
   const visibleAgendaBloqueios=useMemo(()=>{
     const mostradoresSelecionados=Array.isArray(filterMostrador)
@@ -2427,7 +2429,7 @@ async function deleteVisit(id){
     return visitas
       .filter(v=>{
         if(String(v.codigo_imovel||"").trim().toLowerCase()!==codigoBuscaExata)return false;
-        if(!canSeeAllVisits && !(v.created_by===user?.id || v.pre_atendimento_id===user?.id || v.mostrador_id===user?.id)) return false;
+        if(!canSeeAllVisits && !(isFechamento&&v.status==="concluida") && !(v.created_by===user?.id || v.pre_atendimento_id===user?.id || v.mostrador_id===user?.id)) return false;
         if(isContratos && !isContratoVisibleVisit(v)) return false;
         return true;
       })
@@ -2436,7 +2438,7 @@ async function deleteVisit(id){
         const db=`${b.data_visita||""}T${String(b.horario_visita||"").slice(0,5)}`;
         return db.localeCompare(da);
       });
-  },[visitas,codigoBuscaExata,canSeeAllVisits,user?.id,isContratos]);
+  },[visitas,codigoBuscaExata,canSeeAllVisits,user?.id,isContratos,isFechamento]);
 
   function abrirVisitaPeloCodigo(v){
     if(!v)return;
@@ -3063,6 +3065,13 @@ const visitasCanceladasBase=visitas
     })
     .sort((a,b)=>Number(b.status===RETORNO_ATENDIMENTO)-Number(a.status===RETORNO_ATENDIMENTO)||(a.data_visita+String(a.horario_visita)).localeCompare(b.data_visita+String(b.horario_visita)));
 
+  // Consulta geral das visitas comerciais no status atual Concluída, inclusive desistências.
+  // A fila operacional preserva a regra original de não mostrar desistências.
+  const concluidasGeraisFechamento=isFechamento?visitas
+    .filter(v=>isVisitaComercial(v)&&v.status==="concluida")
+    .sort((a,b)=>(String(a.data_visita||"")+String(a.horario_visita||"")).localeCompare(String(b.data_visita||"")+String(b.horario_visita||""))):[];
+  const agendaFechamentoExibida=fechamentoAgendaEscopo==="geral"?concluidasGeraisFechamento:minhaAgendaVisits;
+
   const visitasFechamentoConsulta=visitas
     .filter(v=>!isFotoAnuncio(v) && !v.desistiu && v.status==="avancou_fechamento" && Boolean(v.checklist_ok))
     .sort((a,b)=>(String(b.data_visita||"")+String(b.horario_visita||"")).localeCompare(String(a.data_visita||"")+String(a.horario_visita||"")));
@@ -3430,6 +3439,7 @@ const visitasCanceladasBase=visitas
   const navItems=[
     ["inicio",Home,"Inicial"],
     ["calendario",CalendarDays,"Calendário"],
+    ...(isFechamento?[["minha_agenda",CalendarDays,"Minha agenda"]]:[]),
     ["bloquear_agenda",CalendarDays,"Bloquear agenda"],
     ["central",BarChart3,"Central"],
     ["relatorios",BarChart3,"Relatórios"],
@@ -3618,12 +3628,13 @@ const visitasCanceladasBase=visitas
             <section className="metrics">
               <Metric title="Visitas do dia" value={todayVisits.length} onClick={()=>abrirCalendarioFiltrado()}/>
               <Metric title="Visitas agendadas" value={todayVisits.filter(v=>["agendada","confirmada"].includes(v.status)).length} onClick={()=>abrirCalendarioFiltrado("agendadas_confirmadas")}/>
+              {(isAdmin||isGestor||isFechamento)&&<Metric title="Concluídas hoje" value={centralConcluidas} onClick={()=>abrirCalendarioFiltrado("concluida")}/>}
               <Metric title="Visitas canceladas" value={visitasCanceladasBase.length} onClick={()=>abrirCalendarioFiltrado("cancelada",todayISO(),"month")}/>
               <Metric title="Visitas remarcadas" value={todayVisits.filter(v=>v.status==="remarcada").length} onClick={()=>abrirCalendarioFiltrado("remarcada")}/>
               <Metric title="Reservas Canceladas" value={visitas.filter(v=>v.status==="reserva_cancelada").length} onClick={()=>abrirCalendarioFiltrado("reserva_cancelada",todayISO(),"month")}/>
             </section>
 
-            {(isAdmin||isGestor||isPre)&&<DailyGoals
+            {(isAdmin||isGestor||isPre||isFechamento)&&<DailyGoals
               date={metaDate} setDate={setMetaDate} visits={visitas}
               users={usuarios.filter(u=>u.tipo==="pre_atendimento"&&u.ativo!==false)}
               onlyUser={isPre?user.id:null}/>}
@@ -3775,6 +3786,18 @@ const visitasCanceladasBase=visitas
               }
             </Card>
           </>}
+
+          {view==="minha_agenda"&&isFechamento&&
+            <Card title="Minha agenda">
+              <div className="calendar-mode-bar">
+                <button type="button" className={fechamentoAgendaEscopo==="pendentes"?"btn primary":"btn ghost"} aria-pressed={fechamentoAgendaEscopo==="pendentes"} onClick={()=>setFechamentoAgendaEscopo("pendentes")}>Pendentes de fechamento ({minhaAgendaVisits.length})</button>
+                <button type="button" className={fechamentoAgendaEscopo==="geral"?"btn primary":"btn ghost"} aria-pressed={fechamentoAgendaEscopo==="geral"} onClick={()=>setFechamentoAgendaEscopo("geral")}>Todas concluídas ({concluidasGeraisFechamento.length})</button>
+              </div>
+              <p className="hint">{fechamentoAgendaEscopo==="geral"?"Visitas comerciais no status Concluída de toda a equipe, incluindo as com desistência registrada.":"Visitas comerciais concluídas de todos os colaboradores, sem desistência, aguardando fechamento."}</p>
+              {agendaFechamentoExibida.map(v=><VisitCard key={v.id} v={v} getUser={getUser} colorForUser={colorForVisit} onClick={()=>openVisit(v)}/>)}
+              {!agendaFechamentoExibida.length&&<Empty text={fechamentoAgendaEscopo==="geral"?"Nenhuma visita concluída encontrada.":"Nenhuma visita aguardando fechamento."}/>}
+            </Card>
+          }
 
           {view==="bloquear_agenda"&&
             <Card title="Bloqueios de agenda">
