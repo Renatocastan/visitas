@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./supabaseClient";
 import WhatsAppPanel from "./WhatsAppPanel";
+import FeedbackVoz from "./FeedbackVoz";
+import {reservaEmConflito,ordenarBloqueiosRecentes,minutoHora} from "./agendaReservas.mjs";
 import { RefreshCw, Bell, Plus, Users, CalendarDays, ListChecks, BarChart3, Home, Save, X, Trash2, MapPin, Upload, Image as ImageIcon, Navigation, ClipboardCheck, FileText, Copy, ExternalLink, Download, MessageCircle } from "lucide-react";
 
-const APP_VERSION = "Castan Realtime v3.5.36-confirmacao-fotos";
+const APP_VERSION = "Castan Realtime v3.5.37-agenda-feedback";
 const VAPID_PUBLIC_KEY = "BN8EYhou9ichV7diogwMSgXFvDGMvnBq2VDErWy-K5PWmdp1auRYMejBDmB0i070fa2G6j3YD16Yqb2tjLISCEI";
 
 const VISITOWN_ID = "__visitown__";
@@ -827,6 +829,21 @@ function AgendaApp(){
     return {data:allRows,error:null};
   },[]);
 
+  const loadAllAgendaBloqueios=useCallback(async()=>{
+    const pageSize=1000;
+    const allRows=[];
+    for(let from=0;;from+=pageSize){
+      const {data,error}=await supabase.from("agenda_bloqueios").select("*")
+        .order("data_bloqueio",{ascending:true}).order("horario_inicio",{ascending:true})
+        .order("id",{ascending:true}).range(from,from+pageSize-1);
+      if(error)return {data:null,error};
+      const rows=data||[];
+      allRows.push(...rows);
+      if(rows.length<pageSize)break;
+    }
+    return {data:allRows,error:null};
+  },[]);
+
   const loadAll=useCallback(async()=>{
     try{
       const [u,v,n,a,ft,bq,fp,fpd]=await Promise.all([
@@ -835,7 +852,7 @@ function AgendaApp(){
         supabase.from("notificacoes").select("*").order("created_at",{ascending:false}).limit(300),
         supabase.from("acoes_visita").select("*").order("created_at",{ascending:false}).limit(800),
         supabase.from("fotos_visita").select("*").order("created_at",{ascending:false}).limit(800),
-        supabase.from("agenda_bloqueios").select("*").order("data_bloqueio",{ascending:true}).order("horario_inicio",{ascending:true}),
+        loadAllAgendaBloqueios(),
         supabase.from("fichas_proprietario").select("*").order("created_at",{ascending:false}).limit(500),
         supabase.from("ficha_proprietario_documentos").select("*").order("created_at",{ascending:false}).limit(1500)
       ]);
@@ -877,7 +894,7 @@ function AgendaApp(){
     } finally{
       setLoading(false);
     }
-  },[currentUserId,loadAllVisitas]);
+  },[currentUserId,loadAllVisitas,loadAllAgendaBloqueios]);
 
   useEffect(()=>{if(!fichaPublicaToken)loadAll()},[loadAll,fichaPublicaToken]);
 
@@ -1393,6 +1410,16 @@ function AgendaApp(){
     return out;
   }
 
+  function avisarConflitoReserva(registro){
+    const conflito=reservaEmConflito(registro,visitas);
+    if(!conflito)return false;
+    const data=String(conflito.data_visita).split("-").reverse().join("/");
+    const inicio=String(conflito.horario_visita||"").slice(0,5);
+    const fim=String(conflito.horario_fim_visita||"").slice(0,5);
+    alert(`Não é possível bloquear a agenda: existe uma reserva ativa em ${data}, às ${inicio}${fim?"–"+fim:""}. Ajuste a reserva antes de bloquear. Nenhum novo bloqueio foi salvo.`);
+    return true;
+  }
+
   async function salvarBloqueioAgenda(){
     if(!isMostrador&&!isAdmin&&!isGestor)return alert("Seu perfil não pode criar bloqueios de agenda.");
 
@@ -1434,6 +1461,8 @@ function AgendaApp(){
       justificativa:bloqueioForm.almoco_fixo ? `Almoço fixo - ${String(bloqueioForm.justificativa||"").trim()||"bloqueio de almoço"}` : bloqueioForm.justificativa.trim(),
       ativo:true
     }));
+
+    if(registros.some(avisarConflitoReserva))return;
 
     const {error}=await supabase.from("agenda_bloqueios").insert(registros);
 
@@ -1481,9 +1510,11 @@ function AgendaApp(){
     const justificativa=window.prompt("Justificativa:",String(b.justificativa||""));
     if(justificativa===null)return;
 
-    if(String(fim).slice(0,5)<=String(inicio).slice(0,5)){
-      return alert("O horário final deve ser maior que o horário inicial.");
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(data)||minutoHora(inicio)===null||minutoHora(fim)===null||minutoHora(fim)<=minutoHora(inicio)){
+      return alert("Informe data válida e horário final maior que o inicial.");
     }
+    const mudouHorario=data!==b.data_bloqueio||String(inicio).slice(0,5)!==String(b.horario_inicio||"").slice(0,5)||String(fim).slice(0,5)!==String(b.horario_fim||"").slice(0,5);
+    if(mudouHorario&&avisarConflitoReserva({...b,data_bloqueio:data,horario_inicio:inicio,horario_fim:fim}))return;
 
     const {error}=await supabase
       .from("agenda_bloqueios")
@@ -2178,7 +2209,7 @@ function AgendaApp(){
     );
 
     setModalVisit(null);
-    setView("canceladas");
+    abrirCalendarioFiltrado("cancelada",old?.data_visita||todayISO(),"day");
     await loadAll();
   }
 
@@ -2351,7 +2382,7 @@ async function deleteVisit(id){
       const mostradoresSelecionados=Array.isArray(filterMostrador)?filterMostrador:(filterMostrador&&filterMostrador!=="all"?[filterMostrador]:[]);
       const byPre=preSelecionados.length===0||preSelecionados.includes(v.pre_atendimento_id);
       const byMostrador=mostradoresSelecionados.length===0||mostradoresSelecionados.some(filtro=>matchMostradorFiltro(v,filtro));
-      const byStatus=filterStatus==="all"||v.status===filterStatus;
+      const byStatus=filterStatus==="all"||(filterStatus==="agendadas_confirmadas"?["agendada","confirmada"].includes(v.status):v.status===filterStatus);
       const haystack=[
         v.codigo_imovel,
         v.endereco_imovel,
@@ -3399,11 +3430,7 @@ const visitasCanceladasBase=visitas
   const navItems=[
     ["inicio",Home,"Inicial"],
     ["calendario",CalendarDays,"Calendário"],
-    ["minha_agenda",CalendarDays,"Minha agenda"],
     ["bloquear_agenda",CalendarDays,"Bloquear agenda"],
-    ["canceladas",ListChecks,"Canceladas"],
-    ["fechamento",ClipboardCheck,"Fechamento"],
-    ["lista",ListChecks,"Lista"],
     ["central",BarChart3,"Central"],
     ["relatorios",BarChart3,"Relatórios"],
     ...(canManageOwnerForms?[["fichas_proprietario",FileText,"Fichas proprietários"]]:[]),
@@ -3433,6 +3460,22 @@ const visitasCanceladasBase=visitas
     if(teamStatusFilter==="inativos")return u.ativo===false;
     return true;
   });
+
+  function abrirCalendarioFiltrado(status="all",dia=todayISO(),modo="day"){
+    const data=new Date(dia+"T00:00:00");
+    if(!Number.isNaN(data.getTime())){
+      setWeekStart(getStartOfWeek(data));
+      setMonth(data.getMonth());
+      setYear(data.getFullYear());
+      setCurrentDay(dia);
+    }
+    setFilterPre([]);
+    setFilterMostrador([]);
+    setSearchTerm("");
+    setFilterStatus(status);
+    setCalendarMode(modo);
+    setView("calendario");
+  }
 
   function goToday(){
     const hoje=new Date();
@@ -3573,11 +3616,11 @@ const visitasCanceladasBase=visitas
             </section>
 
             <section className="metrics">
-              <Metric title="Visitas do dia" value={todayVisits.length} onClick={()=>setView("lista")}/>
-              <Metric title="Visitas agendadas" value={todayVisits.filter(v=>["agendada","confirmada"].includes(v.status)).length} onClick={()=>{setFilterStatus("agendada");setView("lista")}}/>
-              <Metric title="Visitas canceladas" value={visitasCanceladasBase.length} onClick={()=>setView("canceladas")}/>
-              <Metric title="Visitas remarcadas" value={todayVisits.filter(v=>v.status==="remarcada").length} onClick={()=>{setFilterStatus("remarcada");setView("lista")}}/>
-              <Metric title="Reservas Canceladas" value={visitas.filter(v=>v.status==="reserva_cancelada").length} onClick={()=>{setFilterStatus("reserva_cancelada");setView("lista")}}/>
+              <Metric title="Visitas do dia" value={todayVisits.length} onClick={()=>abrirCalendarioFiltrado()}/>
+              <Metric title="Visitas agendadas" value={todayVisits.filter(v=>["agendada","confirmada"].includes(v.status)).length} onClick={()=>abrirCalendarioFiltrado("agendadas_confirmadas")}/>
+              <Metric title="Visitas canceladas" value={visitasCanceladasBase.length} onClick={()=>abrirCalendarioFiltrado("cancelada",todayISO(),"month")}/>
+              <Metric title="Visitas remarcadas" value={todayVisits.filter(v=>v.status==="remarcada").length} onClick={()=>abrirCalendarioFiltrado("remarcada")}/>
+              <Metric title="Reservas Canceladas" value={visitas.filter(v=>v.status==="reserva_cancelada").length} onClick={()=>abrirCalendarioFiltrado("reserva_cancelada",todayISO(),"month")}/>
             </section>
 
             {(isAdmin||isGestor||isPre)&&<DailyGoals
@@ -3725,20 +3768,14 @@ const visitasCanceladasBase=visitas
               </div>
 
               {calendarMode==="month"
-                ? <Calendar year={year} month={month} visitas={visibleVisits.filter(v=>v.status!=="reserva_cancelada")} bloqueios={visibleAgendaBloqueios} colorForUser={colorForVisit} getUser={getUser} onNew={startNewVisit} onEdit={openVisit}/>
+                ? <Calendar year={year} month={month} visitas={visibleVisits.filter(v=>filterStatus==="reserva_cancelada"||v.status!=="reserva_cancelada")} bloqueios={visibleAgendaBloqueios} colorForUser={colorForVisit} getUser={getUser} onNew={startNewVisit} onEdit={openVisit}/>
                 : calendarMode==="week"
-                  ? <WeeklyCalendar weekStart={weekStart} visitas={visibleVisits.filter(v=>v.status!=="reserva_cancelada")} bloqueios={visibleAgendaBloqueios} colorForUser={colorForVisit} getUser={getUser} onNew={startNewVisit} onEdit={openVisit}/>
-                  : <DailyCalendar currentDay={currentDay} visitas={visibleVisits.filter(v=>v.status!=="reserva_cancelada")} bloqueios={visibleAgendaBloqueios} colorForUser={colorForVisit} getUser={getUser} onNew={startNewVisit} onEdit={openVisit}/>
+                  ? <WeeklyCalendar weekStart={weekStart} visitas={visibleVisits.filter(v=>filterStatus==="reserva_cancelada"||v.status!=="reserva_cancelada")} bloqueios={visibleAgendaBloqueios} colorForUser={colorForVisit} getUser={getUser} onNew={startNewVisit} onEdit={openVisit}/>
+                  : <DailyCalendar currentDay={currentDay} visitas={visibleVisits.filter(v=>filterStatus==="reserva_cancelada"||v.status!=="reserva_cancelada")} bloqueios={visibleAgendaBloqueios} colorForUser={colorForVisit} getUser={getUser} onNew={startNewVisit} onEdit={openVisit}/>
               }
             </Card>
           </>}
 
-          {view==="minha_agenda"&&
-            <Card title="Minha agenda">
-              {minhaAgendaVisits.map(v=><VisitCard key={v.id} v={v} getUser={getUser} colorForUser={colorForVisit} onClick={()=>openVisit(v)}/>)}
-              {!minhaAgendaVisits.length&&<Empty text="Nenhuma visita encontrada para esta agenda."/>}
-            </Card>
-          }
           {view==="bloquear_agenda"&&
             <Card title="Bloqueios de agenda">
               <p className="hint">Mostradores podem administrar os próprios bloqueios. Administradores e gestores podem criar, editar ou remover qualquer bloqueio, inclusive de usuários inativos.</p>
@@ -3812,11 +3849,12 @@ const visitasCanceladasBase=visitas
             </>}
 
               <h3>Bloqueios ativos dos mostradores</h3>
+              <p className="hint">Bloqueios mais recentes primeiro.</p>
               {!isMostrador&&!isAdmin&&!isGestor&&<div className="info-box">Você está em modo consulta. Apenas mostradores, gestores e administradores podem alterar bloqueios.</div>}
               <div className="bloqueio-lista">
                 {agendaBloqueios
                   .filter(b=>b.ativo!==false)
-                  .sort((a,b)=>(String(a.data_bloqueio||"")+String(a.horario_inicio||"")).localeCompare(String(b.data_bloqueio||"")+String(b.horario_inicio||"")))
+                  .sort(ordenarBloqueiosRecentes)
                   .map(b=>
                     <div key={b.id} className={`bloqueio-card ${!b.usuario_id?"bloqueio-geral-card":""}`}>
                       <strong>{b.usuario_id
@@ -3839,84 +3877,6 @@ const visitasCanceladasBase=visitas
               </div>
             </Card>
           }
-
-          {view==="canceladas"&&
-            <Card title="Visitas canceladas">
-              <div className="canceladas-header">
-                <div>
-                  <h3>Total canceladas: {visitasCanceladasBase.length}</h3>
-                  <p className="hint">Clique em uma visita para abrir e visualizar os detalhes.</p>
-                </div>
-              </div>
-
-              <div className="canceladas-filtros">
-                <input
-                  placeholder="Buscar imóvel, cliente, endereço, proprietário ou motivo"
-                  value={canceladasBusca}
-                  onChange={e=>setCanceladasBusca(e.target.value)}
-                />
-
-                <select value={canceladasPre} onChange={e=>setCanceladasPre(e.target.value)}>
-                  <option value="all">Todos pré-atendimentos</option>
-                  {preUsers.map(u=><option key={u.id} value={u.id}>{u.nome}</option>)}
-                </select>
-
-                <select value={canceladasMostrador} onChange={e=>setCanceladasMostrador(e.target.value)}>
-                  <option value="all">Todos mostradores</option>
-                  {mostradoresComVisitown.map(u=><option key={u.id} value={u.id}>{u.nome}</option>)}
-                </select>
-
-                <select value={canceladasMotivo} onChange={e=>setCanceladasMotivo(e.target.value)}>
-                  <option value="all">Todos motivos</option>
-                  {MOTIVOS_CANCELAMENTO.map(m=><option key={m} value={m}>{m}</option>)}
-                </select>
-
-                <label>
-                  <span>De</span>
-                  <input type="date" value={canceladasStart} onChange={e=>setCanceladasStart(e.target.value)}/>
-                </label>
-
-                <label>
-                  <span>Até</span>
-                  <input type="date" value={canceladasEnd} onChange={e=>setCanceladasEnd(e.target.value)}/>
-                </label>
-
-                <button className="btn ghost" onClick={()=>{
-                  setCanceladasBusca("");
-                  setCanceladasPre("all");
-                  setCanceladasMostrador("all");
-                  setCanceladasMotivo("all");
-                  setCanceladasStart("");
-                  setCanceladasEnd("");
-                }}>Limpar filtros</button>
-              </div>
-
-              <div className="canceladas-lista">
-                {visitasCanceladasFiltradas.map(v=>
-                  <VisitCard key={v.id} v={v} getUser={getUser} colorForUser={colorForVisit} onClick={()=>openVisit(v)}/>
-                )}
-              </div>
-
-              {!visitasCanceladasFiltradas.length&&<Empty text="Nenhuma visita cancelada encontrada."/>}
-            </Card>
-          }
-
-          {view==="fechamento"&&
-            <Card title="Visitas enviadas para fechamento">
-              <p className="hint">Consulta das visitas que foram marcadas como Check list OK pela equipe de fechamento.</p>
-              {visitasFechamentoConsulta.map(v=>
-                <VisitCard key={v.id} v={{...v,somenteLeitura:true}} getUser={getUser} colorForUser={colorForVisit} onClick={()=>setModalVisit({...v,statusOriginal:v.status,mostrador_id:isVisitown(v)?VISITOWN_ID:v.mostrador_id,valor_proposta:v.valor_proposta||"",somenteLeitura:!isFechamento})}/>
-              )}
-              {!visitasFechamentoConsulta.length&&<Empty text="Nenhuma visita enviada para fechamento."/>}
-            </Card>
-          }
-
-          {view==="lista"&&<>
-            <Filters preUsers={preUsers} mostradores={mostradoresComVisitown} filterPre={filterPre} setFilterPre={setFilterPre} filterMostrador={filterMostrador} setFilterMostrador={setFilterMostrador} filterStatus={filterStatus} setFilterStatus={setFilterStatus} searchTerm={searchTerm} setSearchTerm={setSearchTerm}/>
-            <Card title="Lista de visitas">
-              {visibleVisits.map(v=><VisitCard key={v.id} v={v} getUser={getUser} colorForUser={colorForVisit} onClick={()=>openVisit(v)}/>)}
-            </Card>
-          </>}
 
           {view==="central"&&
             <CentralOperacional
@@ -4226,6 +4186,7 @@ const visitasCanceladasBase=visitas
 
     {modalVisit&&
       <VisitModal
+        key={modalVisit.id||"nova-visita"}
         f={modalVisit}
         setF={setModalVisit}
         onClose={()=>setModalVisit(null)}
@@ -4506,6 +4467,7 @@ function Filters({preUsers,mostradores,filterPre,setFilterPre,filterMostrador,se
       <input placeholder="Buscar imóvel, cliente, proprietário ou contato" value={searchTerm||""} onChange={e=>setSearchTerm(e.target.value)}/>
       <select value={filterStatus} onChange={e=>setFilterStatus(e.target.value)}>
         <option value="all">Todos status</option>
+        <option value="agendadas_confirmadas">Agendadas e confirmadas</option>
         {STATUS.map(s=><option key={s[0]} value={s[0]}>{s[1]}</option>)}
       </select>
     </div>
@@ -5175,6 +5137,7 @@ function ActionTable({acoes,visitas,getUser,reportStart,reportEnd}){
 }
 
 function VisitModal({f,setF,onClose,onSave,onDelete,onCancelVisit,isAdmin,isGestor,isMostrador,isPre,isFechamento,isContratos,canDeleteVisits,canStatusAvancouFechamento,canStatusPosOk,canStatusContrato,preUsers,mostradores,editing,acoes=[],fotos=[],getUser,onCaptureLocation,onUploadFiles,onCheckRevisit}){
+  const [feedbackOuvindo,setFeedbackOuvindo]=useState(false);
   const readOnly = Boolean(f.somenteLeitura) && (f.statusOriginal===RETORNO_ATENDIMENTO||(!isAdmin&&!isGestor&&!isContratos));
   const limited=readOnly;
   const historico=(acoes||[]).filter(a=>a.visita_id===f.id);
@@ -5398,10 +5361,12 @@ function VisitModal({f,setF,onClose,onSave,onDelete,onCancelVisit,isAdmin,isGest
           }
         </>}
 
-        <label className="full">
-          <span>Observação {f.tipo_agendamento!==TIPO_FOTO_ANUNCIO&&isMostrador?"(obrigatória para concluir/cancelar/remarcar/não apareceu)":""}</span>
-          <textarea value={f.observacao||""} onChange={e=>setF({...f,observacao:e.target.value})}/>
-        </label>
+        <div className="full feedback-visita-field">
+          <label htmlFor="feedback-observacao">
+            <span>{f.status==="concluida"&&f.tipo_agendamento!==TIPO_FOTO_ANUNCIO?"Feedback da visita":"Observação"} {f.tipo_agendamento!==TIPO_FOTO_ANUNCIO&&isMostrador?(f.status==="concluida"?"(obrigatório)":"(obrigatória para concluir/cancelar/remarcar/não apareceu)"):""}</span>
+          </label>
+          <FeedbackVoz value={f.observacao||""} onChange={v=>setF(prev=>prev?{...prev,observacao:v}:prev)} readOnly={readOnly} enabled={f.status==="concluida"&&f.tipo_agendamento!==TIPO_FOTO_ANUNCIO} onActiveChange={setFeedbackOuvindo}/>
+        </div>
       </div>
 
       {editing&&f.tipo_agendamento===TIPO_FOTO_ANUNCIO&&whatsappConfirmacaoFotosLink(f)&&<div style={{marginTop:16}}>
@@ -5459,7 +5424,7 @@ function VisitModal({f,setF,onClose,onSave,onDelete,onCancelVisit,isAdmin,isGest
         }
         {editing&&canDeleteVisits&&!readOnly&&<button className="btn danger" onClick={()=>onDelete(f.id)}><Trash2 size={16}/> Excluir</button>}
         <button className="btn ghost" onClick={onClose}>Fechar</button>
-        {!readOnly&&<button className="btn primary" onClick={onSave}><Save size={16}/> Salvar</button>}
+        {!readOnly&&<button className="btn primary" disabled={feedbackOuvindo} title={feedbackOuvindo?"Pare o ditado antes de salvar":undefined} onClick={onSave}><Save size={16}/> Salvar</button>}
       </div>
     </div>
   </div>;

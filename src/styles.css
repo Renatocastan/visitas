@@ -71163,3 +71163,15 @@
 .wa-table td small{display:block;color:#63717a;margin-top:3px}
 .wa-muted{font-size:12px;color:#63717a}
 @media(max-width:600px){.wa-card{padding:13px}.wa-form{grid-template-columns:1fr}.wa-table{font-size:12px}.wa-module h2{font-size:20px}}
+
+/* v3.5.37 – feedback de visita por voz */
+.feedback-visita-field{grid-column:1/-1;display:grid;gap:8px;min-width:0}
+.feedback-visita-field>label{margin:0}
+.feedback-visita-field textarea{width:100%;box-sizing:border-box;min-height:100px}
+.feedback-voz{display:grid;gap:7px;justify-items:start}
+.feedback-voz .btn{min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.feedback-voz p{margin:0;font-size:.86rem;line-height:1.45}
+.feedback-voz-status{color:#1e637e;font-weight:600}
+.feedback-voz-parcial{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;background:#edf5fa;color:#305671;font-style:italic;overflow-wrap:anywhere}
+.feedback-voz-erro{color:#b91c1c}
+.feedback-voz-ajuda{color:#526373}
