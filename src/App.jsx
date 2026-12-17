@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { supabase } from "./supabaseClient";
 import { RefreshCw, Bell, Plus, Users, CalendarDays, ListChecks, BarChart3, Home, Save, X, Trash2, MapPin, Upload, Image as ImageIcon, Navigation, ClipboardCheck, FileText, Copy, ExternalLink, Download } from "lucide-react";
 
-const APP_VERSION = "Castan Realtime v3.5.33-whatsapp-fotos";
+const APP_VERSION = "Castan Realtime v3.5.34-retorno-metas-relatorios";
 const VAPID_PUBLIC_KEY = "BN8EYhou9ichV7diogwMSgXFvDGMvnBq2VDErWy-K5PWmdp1auRYMejBDmB0i070fa2G6j3YD16Yqb2tjLISCEI";
 
 const VISITOWN_ID = "__visitown__";
@@ -295,7 +295,32 @@ const STATUS = [
   ["remarcada","Remarcada"],
   ["reserva","Reserva de agenda"],
   ["reserva_cancelada","Reserva CANCELADA"],
-  ["contrato","Virou contrato"]
+  ["contrato","Virou contrato"],
+  ["voltou_atendimento","Voltou para atendimento"]
+];
+
+const RETORNO_ATENDIMENTO="voltou_atendimento";
+const STATUS_RETORNAVEIS=["concluida","avancou_fechamento","pos_ok"];
+const STATUS_REALIZADAS=["concluida","avancou_fechamento","pos_ok","contrato",RETORNO_ATENDIMENTO];
+const STATUS_META=["confirmada",...STATUS_REALIZADAS];
+const isVisitaComercial=v=>!isFotoAnuncio(v)&&!["reserva","reserva_cancelada"].includes(v.status);
+const contaMeta=v=>isVisitaComercial(v)&&STATUS_META.includes(v.status);
+const REPORT_OPTIONS=[
+  ["executivo","Dashboard executivo e distribuição"],
+  ["conversao","Taxas de conversão"],
+  ["pre","Por pré-atendimento"],
+  ["mostrador","Por mostrador"],
+  ["fotos","Fotos para anúncio"],
+  ["imovel","Visitas por imóvel"],
+  ["cancelamentos","Análise de cancelamentos"],
+  ["reservas","Cancelamento de reservas"],
+  ["revisitas","Análise de revisitas"],
+  ["desistencias","Locações que desistiram"],
+  ["produtividade","Produtividade do fechamento"],
+  ["fechamento","Relatório de fechamento"],
+  ["acoes","Histórico de ações"],
+  ["metas","Metas diárias de visitas"],
+  ...STATUS.map(([id,label])=>["status:"+id,label+" — detalhes"])
 ];
 
 const MONTHS = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
@@ -417,6 +442,7 @@ const confirmacaoVisitaLink=v=>{
 };
 
 const whatsappClienteLink=v=>{
+  if(v?.status===RETORNO_ATENDIMENTO)return "";
   let p=onlyDigits(v?.cliente_contato); if(!p)return "";
   if(!p.startsWith("55")) p="55"+p;
 
@@ -591,6 +617,19 @@ export default function App(){
   const [reportDate,setReportDate]=useState(todayISO());
   const [reportStart,setReportStart]=useState(todayISO());
   const [reportEnd,setReportEnd]=useState(todayISO());
+  const [metaDate,setMetaDate]=useState(todayISO());
+  const [reportUser,setReportUser]=useState("all");
+  const [reportSelected,setReportSelected]=useState([]);
+  const [reportGenerated,setReportGenerated]=useState([]);
+  const [reportActions,setReportActions]=useState([]);
+  const [reportActorVisitIds,setReportActorVisitIds]=useState(new Set());
+  const [reportActorKey,setReportActorKey]=useState("");
+  const [reportActorLoading,setReportActorLoading]=useState(false);
+  const [reportActorError,setReportActorError]=useState("");
+  const [reportBusy,setReportBusy]=useState(false);
+  const reportRequestRef=useRef(0);
+  const selectedReport=id=>reportGenerated.includes(id);
+  const reportDateValid=Boolean(reportStart&&reportEnd&&reportStart<=reportEnd);
   const [fechamentoDetalhe,setFechamentoDetalhe]=useState(null);
 
   const [dashboardPeriod,setDashboardPeriod]=useState("month");
@@ -683,7 +722,7 @@ export default function App(){
   const canStatusContrato = isAdmin || isGestor || hasPerm("status_contrato", isContratos);
   const canOperateContratos = isAdmin || isGestor || isContratos;
 
-  const isContratoVisibleVisit = v => Boolean(v?.checklist) || ["avancou_fechamento","pos_ok","contrato"].includes(v?.status);
+  const isContratoVisibleVisit = v => v?.status!==RETORNO_ATENDIMENTO && (Boolean(v?.checklist) || ["avancou_fechamento","pos_ok","contrato"].includes(v?.status));
 
   const preUsers=usuarios
     .filter(u=>u.tipo==="pre_atendimento"&&(isAdmin||u.ativo!==false))
@@ -1072,6 +1111,9 @@ export default function App(){
   function canEditVisit(v){
     if(!user) return false;
 
+    if(v.status===RETORNO_ATENDIMENTO){
+      return isAdmin||isGestor||(isPre&&v.pre_atendimento_id===user.id);
+    }
     if(isAdmin || isGestor || isPre || isFechamento || isContratos){
       return true;
     }
@@ -1564,6 +1606,43 @@ export default function App(){
 
   async function saveVisit(){
     let f={...modalVisit};
+    const old=f.id?visitas.find(v=>v.id===f.id):null;
+    const novoRetorno=f.status===RETORNO_ATENDIMENTO && old?.status!==RETORNO_ATENDIMENTO;
+    const podeRetornar=isAdmin||isGestor||isFechamento;
+    if(old?.status===RETORNO_ATENDIMENTO && !canEditVisit(old))return alert("Somente o pré-atendimento responsável, gestor ou administrador pode retomar esta visita.");
+    if(novoRetorno){
+      if(!podeRetornar||!old||!STATUS_RETORNAVEIS.includes(old.status)||!isVisitaComercial(old)||old.desistiu||old.contrato_fechado)
+        return alert("O retorno só está disponível para visitas comerciais no fluxo de fechamento, sem contrato ou desistência.");
+      if(!String(f.motivo_retorno_atendimento||"").trim())return alert("Informe o motivo do retorno ao atendimento.");
+      if(!old.pre_atendimento_id)return alert("Esta visita não possui um responsável original. Regularize o responsável antes do retorno.");
+      const motivo=String(f.motivo_retorno_atendimento).trim();
+      const {data:salvas,error}=await supabase.from("visitas").update({
+        status:RETORNO_ATENDIMENTO,
+        motivo_retorno_atendimento:motivo,
+        checklist:false,checklist_ok:false,
+        confirmacao_token:crypto.randomUUID()
+      }).eq("id",old.id).eq("status",old.status).select("id");
+      if(error)return alert(error.message);
+      if(!salvas?.length)return alert("A visita foi alterada por outro usuário. Atualize a agenda.");
+      const {error:historicoErro}=await supabase.from("acoes_visita").insert({
+        created_at:nowISO(),horario_brasil:horarioBrasil(),visita_id:old.id,usuario_id:user.id,
+        tipo_acao:"alteracao_status",status_anterior:old.status,status_novo:RETORNO_ATENDIMENTO,
+        observacao:`Retorno ao atendimento. Motivo: ${motivo}`,valor_proposta:old.valor_proposta||null
+      });
+      if(historicoErro)alert("Retorno salvo, mas não foi possível registrar a ação no histórico. O motivo permanece gravado na visita.");
+      const responsavel=getUser(old.pre_atendimento_id);
+      const destinatarios=responsavel&&responsavel.ativo!==false?[responsavel.id]:usuarios.filter(u=>["admin","gestor"].includes(u.tipo)&&u.ativo!==false).map(u=>u.id);
+      const notificadas=await notifyMany(destinatarios,"Voltou para atendimento",`${old.codigo_imovel} - ${old.cliente_nome}. Motivo: ${motivo}`);
+      if(!notificadas.length)alert("Retorno salvo. Não foi possível entregar a notificação interna.");
+      if(!responsavel||responsavel.ativo===false)alert("Responsável original inativo ou não encontrado. O retorno permanece vinculado a ele; a gestão foi avisada quando possível.");
+      setModalVisit(null);
+      await loadAll();
+      return;
+    }else if(old?.status===RETORNO_ATENDIMENTO){
+      // O motivo é histórico, mesmo depois que o pré retomar a visita.
+      f.motivo_retorno_atendimento=old.motivo_retorno_atendimento;
+      if(f.status===RETORNO_ATENDIMENTO)f={...f,checklist:false,checklist_ok:false,contrato_fechado:false,desistiu:false};
+    }
 
     // Proteção adicional: se telefone + imóvel já existirem no histórico e o
     // formulário ainda não tiver sido analisado, verifica antes de salvar.
@@ -1714,12 +1793,12 @@ export default function App(){
       return alert('Descreva o motivo em "outros".');
     }
 
-    const bloqueioAgenda = f.mostrador_id===VISITOWN_ID ? null : agendaBloqueadaPara(f.mostrador_id,f.data_visita,f.horario_visita,f.horario_fim_visita);
+    const mesmoHorario=old&&old.data_visita===f.data_visita&&String(old.horario_visita||"").slice(0,5)===String(f.horario_visita||"").slice(0,5)&&String(old.horario_fim_visita||"").slice(0,5)===String(f.horario_fim_visita||"").slice(0,5)&&(isVisitown(old)?VISITOWN_ID:old.mostrador_id)===f.mostrador_id;
+    const tratandoRetorno=novoRetorno || (old?.status===RETORNO_ATENDIMENTO&&mesmoHorario&&!["agendada","confirmada","remarcada"].includes(f.status));
+    const bloqueioAgenda = tratandoRetorno||f.mostrador_id===VISITOWN_ID ? null : agendaBloqueadaPara(f.mostrador_id,f.data_visita,f.horario_visita,f.horario_fim_visita);
     if(bloqueioAgenda){
       return alert("AGENDA BLOQUEADA, INCLUIR OUTRO MOSTRADOR");
     }
-
-    const old=f.id?visitas.find(v=>v.id===f.id):null;
 
     const chaveConflito = `${f.mostrador_id}|${f.data_visita}|${String(f.horario_visita || "").slice(0,5)}|${String(f.horario_fim_visita || "").slice(0,5)}|${f.id||"novo"}`;
     const conflitoAgenda = visitas.find(v =>
@@ -1731,7 +1810,7 @@ export default function App(){
       horariosSobrepostos(f.horario_visita,f.horario_fim_visita,v.horario_visita,v.horario_fim_visita||v.horario_visita)
     );
 
-    if(conflitoAgenda && !agendaConflictConfirmedRef.current.has(chaveConflito)){
+    if(!tratandoRetorno && conflitoAgenda && !agendaConflictConfirmedRef.current.has(chaveConflito)){
       const continuar = window.confirm("USUARIO COM AGENDA OCUPADA, DESEJA CONTINUAR?");
       if(!continuar) return;
       agendaConflictConfirmedRef.current.add(chaveConflito);
@@ -1794,7 +1873,7 @@ export default function App(){
       status:f.status||"agendada",
       observacao:f.observacao||null,
       checklist:Boolean(f.checklist),
-      valor_proposta:normalizeMoney(f.valor_proposta),
+      valor_proposta:old?.status===RETORNO_ATENDIMENTO&&String(f.valor_proposta??"")===String(old.valor_proposta??"")?old.valor_proposta:normalizeMoney(f.valor_proposta),
       contrato_fechado:Boolean(f.contrato_fechado),
       desistiu:Boolean(f.desistiu),
       desistiu_motivo:f.desistiu?String(f.desistiu_motivo||"").trim():null,
@@ -1814,8 +1893,11 @@ export default function App(){
     };
 
     if(f.id){
-      const {error}=await supabase.from("visitas").update(payload).eq("id",f.id);
+      let update=supabase.from("visitas").update(payload).eq("id",f.id);
+      if(old)update=update.eq("status",old.status);
+      const {data:salvas,error}=await update.select("id");
       if(error)return alert(error.message);
+      if(!salvas?.length)return alert("A visita foi alterada por outro usuário ou não está disponível. Feche e atualize a agenda.");
 
       await garantirComplementoPersistido(f.id,payload.complemento_imovel);
 
@@ -2047,6 +2129,8 @@ export default function App(){
 
   async function cancelVisitFromModal(){
     if(!modalVisit?.id)return;
+    const visitaAtual=visitas.find(v=>v.id===modalVisit.id);
+    if(visitaAtual?.status===RETORNO_ATENDIMENTO&&!canEditVisit(visitaAtual))return alert("Somente o pré-atendimento responsável ou a gestão pode alterar este retorno.");
 
     const obs=window.prompt("Informe a observação/motivo do cancelamento da visita:");
     if(!obs || !String(obs).trim()){
@@ -2362,7 +2446,103 @@ async function deleteVisit(id){
     .sort((a,b)=>String(b.updated_at||b.created_at||"").localeCompare(String(a.updated_at||a.created_at||"")))
     .slice(0,5);
 
-  const reportVisits=visitas.filter(v=>v.data_visita>=reportStart && v.data_visita<=reportEnd);
+  // Ações completas são consultadas em páginas, somente quando necessárias ao relatório.
+  async function fetchReportActions(buildQuery){
+    const rows=[];
+    const size=500;
+    for(let offset=0;;offset+=size){
+      const {data,error}=await buildQuery(supabase.from("acoes_visita").select("*"))
+        .order("created_at",{ascending:false}).order("id",{ascending:false}).range(offset,offset+size-1);
+      if(error)throw error;
+      rows.push(...(data||[]));
+      if((data||[]).length<size)return rows;
+    }
+  }
+
+  const reportActorFilterKey=`${reportUser}|${reportStart}|${reportEnd}`;
+  const actorFilterReady=reportUser==="all"||reportUser===VISITOWN_ID||reportActorKey===reportActorFilterKey;
+  const nextReportDay=()=>{const d=new Date(reportEnd+"T12:00:00");d.setDate(d.getDate()+1);return dateStr(d);};
+  const reportActionRange=q=>q.gte("created_at",reportStart+"T00:00:00-03:00").lt("created_at",nextReportDay()+"T00:00:00-03:00");
+
+  useEffect(()=>{
+    if(view!=="relatorios"||!canViewReports||reportUser==="all"||reportUser===VISITOWN_ID||!reportDateValid){
+      setReportActorLoading(false);
+      return;
+    }
+    let cancelled=false;
+    setReportActorLoading(true);
+    setReportActorError("");
+    fetchReportActions(q=>reportActionRange(q.eq("usuario_id",reportUser))).then(rows=>{
+      if(cancelled)return;
+      setReportActorVisitIds(new Set(rows.map(a=>a.visita_id)));
+      setReportActorKey(reportActorFilterKey);
+    }).catch(err=>{
+      if(!cancelled)setReportActorError(err?.message||"Falha ao consultar ações do colaborador.");
+    }).finally(()=>{if(!cancelled)setReportActorLoading(false);});
+    return ()=>{cancelled=true;};
+  },[view,canViewReports,reportUser,reportStart,reportEnd,reportDateValid,user?.id]);
+
+  useEffect(()=>{
+    reportRequestRef.current+=1;
+    setReportGenerated([]);
+    setReportActions([]);
+    setReportBusy(false);
+    setReportActorKey("");
+  },[user?.id]);
+
+  function resetGeneratedReports(){
+    reportRequestRef.current+=1;
+    setReportGenerated([]);
+    setReportActions([]);
+    setReportBusy(false);
+    setFechamentoDetalhe(null);
+  }
+  const reportMatchesUser=v=>reportUser==="all"||
+    [v.pre_atendimento_id,v.mostrador_id,v.created_by,v.updated_by,v.desistiu_por].includes(reportUser)||
+    (reportUser===VISITOWN_ID&&isVisitown(v))||
+    (reportUser!==VISITOWN_ID&&actorFilterReady&&reportActorVisitIds.has(v.id));
+  const reportVisits=view==="relatorios"&&reportDateValid&&actorFilterReady?visitas.filter(v=>v.data_visita>=reportStart && v.data_visita<=reportEnd && reportMatchesUser(v)):[];
+  const reportActionRows=reportActions.filter(a=>{
+    const d=parseHorarioBrasilDate(a.horario_brasil)||actionDateBR(a.created_at);
+    return d>=reportStart&&d<=reportEnd&&(reportUser==="all"||a.usuario_id===reportUser||(reportUser===VISITOWN_ID&&isVisitown(visitas.find(v=>v.id===a.visita_id))));
+  });
+
+  async function generateReports(){
+    if(!reportDateValid||!actorFilterReady||reportBusy||!reportSelected.length)return;
+    if(reportSelected.includes("metas")&&(new Date(reportEnd)-new Date(reportStart))/86400000>3660)return alert("Para metas diárias, selecione um intervalo de até 10 anos.");
+    const request=++reportRequestRef.current;
+    const selected=[...reportSelected];
+    setReportGenerated([]);
+    setReportBusy(true);
+    try{
+      const all=new Map();
+      if(selected.includes("acoes")){
+        const rows=await fetchReportActions(q=>reportActionRange(reportUser==="all"||reportUser===VISITOWN_ID?q:q.eq("usuario_id",reportUser)));
+        rows.forEach(a=>all.set(a.id,a));
+      }
+      if(selected.includes("produtividade")||selected.includes("fechamento")){
+        const ids=reportVisits.map(v=>v.id);
+        for(let i=0;i<ids.length;i+=100){
+          const batch=ids.slice(i,i+100);
+          const rows=await fetchReportActions(q=>q.in("visita_id",batch).lt("created_at",nextReportDay()+"T00:00:00-03:00"));
+          rows.forEach(a=>all.set(a.id,a));
+          if(request!==reportRequestRef.current)return;
+        }
+      }
+      if(request!==reportRequestRef.current)return;
+      setReportActions([...all.values()].sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at))));
+      setReportGenerated(selected);
+    }catch(err){
+      if(request===reportRequestRef.current)alert("Não foi possível gerar os relatórios: "+(err?.message||err));
+    }finally{
+      if(request===reportRequestRef.current)setReportBusy(false);
+    }
+  }
+
+  function toggleReport(id){
+    resetGeneratedReports();
+    setReportSelected(prev=>prev.includes(id)?prev.filter(x=>x!==id):[...prev,id]);
+  }
 
   const fotosAnuncioRel=reportVisits.filter(v=>isFotoAnuncio(v));
   const visitasComerciaisRel=reportVisits.filter(v=>
@@ -2396,7 +2576,7 @@ async function deleteVisit(id){
       return acc;
     },{})
   ).sort((a,b)=>b.total-a.total || a.codigo.localeCompare(b.codigo));
-  const revisitasNoPeriodo=visitasComerciaisRel.filter(v=>{
+  const revisitasNoPeriodo=(selectedReport("executivo")||selectedReport("revisitas")?visitasComerciaisRel:[]).filter(v=>{
     if(v.revisita)return true;
     const key=revisitaKey(v);
     if(!key)return false;
@@ -2416,7 +2596,7 @@ async function deleteVisit(id){
       .filter(v=>!['reserva','reserva_cancelada','cancelada'].includes(v.status))
       .filter(v=>revisitaKey(v)===key)
       .sort((a,b)=>visitaMoment(a)-visitaMoment(b));
-    const noPeriodo=historico.filter(v=>v.data_visita>=reportStart&&v.data_visita<=reportEnd);
+    const noPeriodo=historico.filter(v=>v.data_visita>=reportStart&&v.data_visita<=reportEnd&&reportMatchesUser(v));
     const base=noPeriodo[noPeriodo.length-1]||historico[historico.length-1]||{};
     return {
       key,
@@ -2432,16 +2612,17 @@ async function deleteVisit(id){
     };
   }).sort((a,b)=>b.total_historico-a.total_historico || a.cliente.localeCompare(b.cliente));
 
-  const statusCount = id => reportVisits.filter(v=>!isFotoAnuncio(v)&&v.status===id).length;
-  const totalRelatorio = reportVisits.filter(v=>!isFotoAnuncio(v)).length;
+  const statusCount = id => reportVisits.filter(v=>!isFotoAnuncio(v)&&!v.desistiu&&v.status===id).length;
+  const totalRelatorio = reportVisits.filter(isVisitaComercial).length;
   const agendadasRel = statusCount("agendada");
   const confirmadasRel = statusCount("confirmada");
   const concluidasRel = statusCount("concluida");
   const canceladasRel = statusCount("cancelada");
   const posOkRel = statusCount("pos_ok");
   const fechamentoRel = statusCount("avancou_fechamento");
-  const contratosRel = reportVisits.filter(v=>(v.status==="contrato" || v.contrato_fechado) && !v.desistiu).length;
-  const desistiuRel = reportVisits.filter(v=>Boolean(v.desistiu)).length;
+  const contratosRel = reportVisits.filter(v=>isVisitaComercial(v)&&(v.status==="contrato" || v.contrato_fechado) && !v.desistiu && v.status!==RETORNO_ATENDIMENTO).length;
+  const desistiuRel = reportVisits.filter(v=>isVisitaComercial(v)&&Boolean(v.desistiu)).length;
+  const retornosRel=statusCount(RETORNO_ATENDIMENTO);
 
   const statusReportRows = STATUS.map(([id,label])=>({
     id,
@@ -2456,7 +2637,7 @@ async function deleteVisit(id){
   }
 
   const cancelamentosDetalhados = reportVisits
-    .filter(v=>v.status==="cancelada")
+    .filter(v=>isVisitaComercial(v)&&!v.desistiu&&v.status==="cancelada")
     .map(v=>{
       const motivoBase=normalizarTextoRelatorio(v.motivo_cancelamento||"Sem motivo");
       const isOutros=String(v.motivo_cancelamento||"").toLowerCase()==="outros";
@@ -2549,6 +2730,7 @@ async function deleteVisit(id){
     {etapa:"Pós OK",total:posOkRel},
     {etapa:"Fechamento",total:fechamentoRel},
     {etapa:"Contrato",total:contratosRel},
+    {etapa:"Voltou para atendimento",total:retornosRel},
     {etapa:"Desistiu",total:desistiuRel},
     {etapa:"Cancelada",total:canceladasRel},
     {etapa:"Reserva cancelada",total:statusCount("reserva_cancelada")}
@@ -2565,7 +2747,7 @@ async function deleteVisit(id){
 
   const buildReport=arr=>{
     const visitasTotal=arr.length;
-    const concluidas=arr.filter(v=>["concluida","avancou_fechamento","pos_ok","contrato"].includes(v.status)).length;
+    const concluidas=arr.filter(v=>STATUS_REALIZADAS.includes(v.status)).length;
     const contratos=arr.filter(v=>(v.contrato_fechado||v.status==="contrato")&&!v.desistiu).length;
     return {
       visitas:visitasTotal,
@@ -2578,14 +2760,23 @@ async function deleteVisit(id){
     };
   };
 
-  const reportByPre=preUsers.map(p=>({nome:p.nome,...buildReport(reportVisits.filter(v=>v.pre_atendimento_id===p.id))}));
+  const reportByPre=preUsers.filter(p=>reportUser==="all"||reportUser===p.id||reportVisits.some(v=>v.pre_atendimento_id===p.id)).map(p=>({nome:p.nome,...buildReport(reportVisits.filter(v=>isVisitaComercial(v)&&v.pre_atendimento_id===p.id))}));
   const reportByMostrador=[
-    ...mostradores.map(m=>({nome:m.nome,...buildReport(reportVisits.filter(v=>v.mostrador_id===m.id))})),
-    {nome:VISITOWN_LABEL,...buildReport(reportVisits.filter(v=>isVisitown(v)))}
+    ...mostradores.filter(m=>reportUser==="all"||reportUser===m.id||reportVisits.some(v=>v.mostrador_id===m.id)).map(m=>({nome:m.nome,...buildReport(reportVisits.filter(v=>isVisitaComercial(v)&&v.mostrador_id===m.id))})),
+    ...(reportUser==="all"||reportUser===VISITOWN_ID||reportVisits.some(isVisitown)?[{nome:VISITOWN_LABEL,...buildReport(reportVisits.filter(v=>isVisitaComercial(v)&&isVisitown(v)))}]:[])
   ];
 
-  const fechamentoReportRows=fechamentoUsers.map(u=>{
-    const arr=reportVisits.filter(v=>v.updated_by===u.id || v.pre_atendimento_id===u.id || v.created_by===u.id);
+  const fechamentoUserIds=new Set(usuarios.filter(u=>u.tipo==="fechamento").map(u=>u.id));
+  // reportActions is already sorted newest first.
+  const ultimoFechamentoPorVisita=new Map();
+  reportActions.forEach(a=>{
+    if(fechamentoUserIds.has(a.usuario_id)&&!ultimoFechamentoPorVisita.has(a.visita_id)){
+      const d=parseHorarioBrasilDate(a.horario_brasil)||actionDateBR(a.created_at);
+      if(!d||d<=reportEnd)ultimoFechamentoPorVisita.set(a.visita_id,a.usuario_id);
+    }
+  });
+  const fechamentoReportRows=(selectedReport("fechamento")?usuarios:[]).filter(u=>u.tipo==="fechamento"&&(reportUser==="all"||reportUser===u.id||reportVisits.some(v=>usuarioFechamentoDaVisita(v)===u.id))).map(u=>{
+    const arr=reportVisits.filter(v=>isVisitaComercial(v)&&usuarioFechamentoDaVisita(v)===u.id);
     const pos=arr.filter(v=>v.status==="pos_ok").length;
     const avancou=arr.filter(v=>v.status==="avancou_fechamento").length;
     const contratos=arr.filter(v=>(v.status==="contrato"||v.contrato_fechado)&&!v.desistiu).length;
@@ -2597,25 +2788,12 @@ async function deleteVisit(id){
     !["reserva","reserva_cancelada"].includes(v.status)
   );
 
-  const fechamentoUserIds=new Set(fechamentoUsers.map(u=>u.id));
 
   function usuarioFechamentoDaVisita(v){
-    const atos=(acoes||[])
-      .filter(a=>a.visita_id===v.id && fechamentoUserIds.has(a.usuario_id))
-      .filter(a=>{
-        const d=parseHorarioBrasilDate(a.horario_brasil)||actionDateBR(a.created_at);
-        return !d || d<=reportEnd;
-      })
-      .sort((a,b)=>{
-        const da=parseHorarioBrasilDate(a.horario_brasil)||actionDateBR(a.created_at)||"";
-        const db=parseHorarioBrasilDate(b.horario_brasil)||actionDateBR(b.created_at)||"";
-        return String(db).localeCompare(String(da));
-      });
-
-    return atos[0]?.usuario_id||null;
+    return ultimoFechamentoPorVisita.get(v.id)||null;
   }
 
-  const produtividadeFechamentoRows=fechamentoUsers.map(u=>{
+  const produtividadeFechamentoRows=(selectedReport("produtividade")?usuarios:[]).filter(u=>u.tipo==="fechamento"&&(reportUser==="all"||reportUser===u.id||reportVisits.some(v=>usuarioFechamentoDaVisita(v)===u.id))).map(u=>{
     const arr=visitasComerciaisPeriodo.filter(v=>usuarioFechamentoDaVisita(v)===u.id);
 
     return {
@@ -2624,7 +2802,7 @@ async function deleteVisit(id){
       visitas:arr,
       visitas_total:arr.length,
       visitas_concluidas:arr.filter(v=>
-        ["concluida","avancou_fechamento","pos_ok","contrato"].includes(v.status)
+        STATUS_REALIZADAS.includes(v.status)
       ).length,
       checklist_enviados:arr.filter(v=>Boolean(v.checklist)).length,
       checklist_respondidos:arr.filter(v=>Boolean(v.checklist_ok)).length
@@ -2641,7 +2819,7 @@ async function deleteVisit(id){
     visitas:visitasComerciaisPeriodo,
     visitas_total:visitasComerciaisPeriodo.length,
     visitas_concluidas:visitasComerciaisPeriodo.filter(v=>
-      ["concluida","avancou_fechamento","pos_ok","contrato"].includes(v.status)
+      STATUS_REALIZADAS.includes(v.status)
     ).length,
     checklist_enviados:visitasComerciaisPeriodo.filter(v=>Boolean(v.checklist)).length,
     checklist_respondidos:visitasComerciaisPeriodo.filter(v=>Boolean(v.checklist_ok)).length
@@ -2653,7 +2831,7 @@ async function deleteVisit(id){
     visitas:produtividadeFechamentoSemUsuario,
     visitas_total:produtividadeFechamentoSemUsuario.length,
     visitas_concluidas:produtividadeFechamentoSemUsuario.filter(v=>
-      ["concluida","avancou_fechamento","pos_ok","contrato"].includes(v.status)
+      STATUS_REALIZADAS.includes(v.status)
     ).length,
     checklist_enviados:produtividadeFechamentoSemUsuario.filter(v=>Boolean(v.checklist)).length,
     checklist_respondidos:produtividadeFechamentoSemUsuario.filter(v=>Boolean(v.checklist_ok)).length
@@ -2671,7 +2849,7 @@ async function deleteVisit(id){
     const arr=row?.visitas||[];
 
     if(metrica==="visitas_concluidas"){
-      return arr.filter(v=>["concluida","avancou_fechamento","pos_ok","contrato"].includes(v.status));
+      return arr.filter(v=>STATUS_REALIZADAS.includes(v.status));
     }
     if(metrica==="checklist_enviados"){
       return arr.filter(v=>Boolean(v.checklist));
@@ -2778,7 +2956,7 @@ async function deleteVisit(id){
   })).sort((a,b)=>b.total-a.total);
 
   const totalDashboard = dashboardVisits.length;
-  const concluidasDashboard = dashboardVisits.filter(v=>["concluida","avancou_fechamento","pos_ok","contrato"].includes(v.status)).length;
+  const concluidasDashboard = dashboardVisits.filter(v=>STATUS_REALIZADAS.includes(v.status)).length;
   const canceladasDashboard = dashboardVisits.filter(v=>v.status==="cancelada").length;
   const contratosDashboard = dashboardVisits.filter(v=>(v.status==="contrato" || v.contrato_fechado) && !v.desistiu).length;
 
@@ -2826,6 +3004,8 @@ const visitasCanceladasBase=visitas
 
   const minhaAgendaVisits=visitas
     .filter(v=>{
+      if(v.status===RETORNO_ATENDIMENTO)return isAdmin||isGestor||(isPre&&v.pre_atendimento_id===user?.id);
+      if(v.desistiu&&(isFechamento||isContratos))return false;
       if(isFechamento){
         return !isFotoAnuncio(v) && v.status==="concluida";
       }
@@ -2842,7 +3022,7 @@ const visitasCanceladasBase=visitas
       if(isContratos) return isContratoVisibleVisit(v);
       return v.pre_atendimento_id===user?.id || v.mostrador_id===user?.id || v.created_by===user?.id;
     })
-    .sort((a,b)=>(a.data_visita+String(a.horario_visita)).localeCompare(b.data_visita+String(b.horario_visita)));
+    .sort((a,b)=>Number(b.status===RETORNO_ATENDIMENTO)-Number(a.status===RETORNO_ATENDIMENTO)||(a.data_visita+String(a.horario_visita)).localeCompare(b.data_visita+String(b.horario_visita)));
 
   const visitasFechamentoConsulta=visitas
     .filter(v=>!isFotoAnuncio(v) && !v.desistiu && v.status==="avancou_fechamento" && Boolean(v.checklist_ok))
@@ -2850,7 +3030,7 @@ const visitasCanceladasBase=visitas
 
   
   const desistenciasPeriodo=visitas
-    .filter(v=>Boolean(v.desistiu) && Boolean(v.desistiu_em))
+    .filter(v=>Boolean(v.desistiu) && Boolean(v.desistiu_em) && reportMatchesUser(v))
     .filter(v=>{
       const d=new Date(v.desistiu_em);
       if(Number.isNaN(d.getTime())) return false;
@@ -2927,57 +3107,57 @@ const visitasCanceladasBase=visitas
     exportCsv(`castan-fotos-anuncio-${reportStart}-a-${reportEnd}.csv`,rows);
   }
 
-function exportReport(){
-    const rows=[
-      ["Dashboard Executivo"],
-      ["Período",reportStart,reportEnd],
-      ["Status","Quantidade"]
-    ];
+  function reportStatusVisits(id){
+    return reportVisits.filter(v=>!isFotoAnuncio(v)&&!v.desistiu&&(id==="contrato"?(v.status==="contrato"||v.contrato_fechado)&&v.status!==RETORNO_ATENDIMENTO:v.status===id));
+  }
+  const detailHeader=["Data","Horário","Imóvel","Cliente","Pré-atendimento","Mostrador","Status","Motivo do retorno/cancelamento","Valor da proposta","Observações"];
+  const detailRow=v=>[v.data_visita,String(v.horario_visita||"").slice(0,5),v.codigo_imovel,v.cliente_nome,getUser(v.pre_atendimento_id)?.nome||"",mostradorLabel(v),statusLabel(v.status),v.status===RETORNO_ATENDIMENTO?v.motivo_retorno_atendimento:[v.motivo_cancelamento,v.motivo_cancelamento_outros].filter(Boolean).join(" — "),brMoney(v.valor_proposta),v.observacao||""];
+  const metaReportRows=selectedReport("metas")?(()=>{
+    const active=usuarios.filter(u=>u.tipo==="pre_atendimento"&&u.ativo!==false);
+    const rows=[];
+    for(let d=new Date(reportStart+"T12:00:00");dateStr(d)<=reportEnd;d.setDate(d.getDate()+1)){
+      const date=dateStr(d);
+      const eligible=reportVisits.filter(v=>v.data_visita===date&&contaMeta(v));
+      if(reportUser==="all")rows.push({date,nome:"Equipe",total:eligible.filter(v=>active.some(u=>u.id===v.pre_atendimento_id)).length,target:10});
+      active.filter(u=>reportUser==="all"||u.id===reportUser||eligible.some(v=>v.pre_atendimento_id===u.id)).forEach(u=>rows.push({date,nome:u.nome,total:eligible.filter(v=>v.pre_atendimento_id===u.id).length,target:3}));
+    }
+    return rows;
+  })():[];
 
-    statusReportRows.forEach(r=>rows.push([r.label,r.total]));
-
-    rows.push([],["Taxas de conversão"],["Indicador","Base","Taxa"]);
-    funilConversoes.forEach(r=>rows.push([r.etapa,r.base,r.taxa]));
-
-    rows.push([],["Relatório por responsável"],["Nome","Visitas","Concluídas","Desmarcadas/Não apareceu","Avançaram fechamento","Contratos","Valor propostas","Conversão"]);
-    reportByPre.forEach(r=>rows.push([r.nome,r.visitas,r.concluidas,r.desmarcadas,r.fechamento,r.contratos,brMoney(r.valor),r.conversao]));
-
-    rows.push([],["Relatório por mostrador"],["Nome","Visitas","Concluídas","Desmarcadas/Não apareceu","Avançaram fechamento","Contratos","Valor propostas","Conversão"]);
-    reportByMostrador.forEach(r=>rows.push([r.nome,r.visitas,r.concluidas,r.desmarcadas,r.fechamento,r.contratos,brMoney(r.valor),r.conversao]));
-
-    rows.push([],["Motivos de cancelamento"],["Motivo","Quantidade","Percentual"]);
-    motivoCancelamentoRows.forEach(r=>rows.push([r.motivo,r.total,r.percentual]));
-
-    rows.push([],["Revisitas"],["Cliente","Telefone","Imóvel","Endereço","Visitas no período","Total histórico","Revisitas no período","Primeira visita","Última visita"]);
-    revisitaReportRows.forEach(r=>rows.push([r.cliente,r.telefone,r.imovel,r.endereco,r.visitas_periodo,r.total_historico,r.revisitas_periodo,r.primeira,r.ultima]));
-
-    rows.push([],["Fechamento"],["Usuário","Pós OK","Avançou fechamento","Contratos","Conversão"]);
-    fechamentoReportRows.forEach(r=>rows.push([r.nome,r.pos_ok,r.fechamento,r.contratos,r.conversao]));
-
-    rows.push(
-      [],
-      ["Produtividade do Fechamento"],
-      ["Usuário","Visitas totais","Visitas concluídas","Checklists enviados","Checklists respondidos"]
-    );
-    produtividadeFechamentoTabela.forEach(r=>rows.push([
-      r.nome,
-      r.visitas_total,
-      r.visitas_concluidas,
-      r.checklist_enviados,
-      r.checklist_respondidos
-    ]));
-
-    rows.push([],["Ações do mostrador/fechamento"],["Horário da ação","Usuário","Perfil","Ação","Imóvel","Cliente","Data da visita","Status anterior","Status novo","Valor proposta","Observação"]);
-    acoes.filter(a=>{
-      const d=parseHorarioBrasilDate(a.horario_brasil)||actionDateBR(a.created_at);
-      return d>=reportStart && d<=reportEnd;
-    }).forEach(a=>{
-      const v=visitas.find(x=>x.id===a.visita_id);
-      const u=getUser(a.usuario_id);
-      rows.push([actionTimeDisplay(a),u?.nome||"",ROLES[u?.tipo]||u?.tipo||"",a.tipo_acao,v?.codigo_imovel||"",v?.cliente_nome||"",v?.data_visita||"",statusLabel(a.status_anterior),statusLabel(a.status_novo),brMoney(a.valor_proposta),a.observacao||""]);
-    });
-
-    exportCsv(`castan-relatorio-${reportStart}-a-${reportEnd}.csv`,rows);
+  function exportReport(){
+    if(!reportGenerated.length)return;
+    const rows=[["Relatórios Castan"],["Período",reportStart,reportEnd],["Colaborador",reportUser==="all"?"Todos":reportUser===VISITOWN_ID?VISITOWN_LABEL:(getUser(reportUser)?.nome||"")]];
+    const section=(title,headers,data)=>rows.push([], [title],headers,...data);
+    if(selectedReport("executivo")){
+      section("Dashboard executivo",["Indicador","Quantidade"],[["Visitas comerciais",totalRelatorio],["Visitas únicas",visitasUnicasRel],["Revisitas",revisitasRel],["Desistiu",desistiuRel],...statusReportRows.map(r=>[r.label,r.total])]);
+      section("Distribuição dos cancelamentos",["Motivo","Quantidade","Percentual"],motivoCancelamentoRows.map(r=>[r.motivo,r.total,r.percentual]));
+    }
+    if(selectedReport("conversao"))section("Razões entre estados atuais",["Indicador","Base","Taxa"],funilConversoes.map(r=>[r.etapa,r.base,r.taxa]));
+    const cols=["Nome","Visitas","Concluídas","Desmarcadas/Não apareceu","Avançaram fechamento","Contratos","Valor propostas","Conversão"];
+    const personRow=r=>[r.nome,r.visitas,r.concluidas,r.desmarcadas,r.fechamento,r.contratos,brMoney(r.valor),r.conversao];
+    if(selectedReport("pre"))section("Por pré-atendimento",cols,reportByPre.map(personRow));
+    if(selectedReport("mostrador"))section("Por mostrador",cols,reportByMostrador.map(personRow));
+    if(selectedReport("fotos"))section("Fotos para anúncio",["Imóvel","Endereço","Data","Hora","Mostrador","Status","Pré","Observação"],fotosAnuncioRel.map(v=>[v.codigo_imovel,v.endereco_imovel,v.data_visita,v.horario_visita,mostradorLabel(v),statusLabel(v.status),getUser(v.pre_atendimento_id)?.nome||"",v.observacao]));
+    if(selectedReport("imovel"))section("Visitas por imóvel",["Imóvel","Número de visitas"],visitasPorImovelRows.map(r=>[r.codigo,r.total]));
+    if(selectedReport("cancelamentos")) {
+      section("Motivos de cancelamento",["Motivo","Quantidade","Percentual"],motivoCancelamentoRows.map(r=>[r.motivo,r.total,r.percentual]));
+      section("Cancelamentos — Outros",["Motivo","Quantidade"],outrosCancelamentoDetalhes.map(r=>[r.motivo,r.total]));
+    }
+    if(selectedReport("reservas")){
+      section("Cancelamentos de reservas",["Motivo","Quantidade","Percentual"],motivoReservaCanceladaRows.map(r=>[r.motivo,r.total,r.percentual]));
+      section("Cancelamentos de reservas — Outros",["Motivo","Quantidade"],outrosReservaCanceladaDetalhes.map(r=>[r.motivo,r.total]));
+    }
+    if(selectedReport("revisitas"))section("Revisitas",["Cliente","Telefone","Imóvel","Endereço","Visitas no período","Total histórico","Revisitas no período","Primeira visita","Última visita"],revisitaReportRows.map(r=>[r.cliente,r.telefone,r.imovel,r.endereco,r.visitas_periodo,r.total_historico,r.revisitas_periodo,r.primeira,r.ultima]));
+    if(selectedReport("desistencias"))section("Desistências",["Data da desistência","Imóvel","Cliente","Pré","Mostrador","Registrado por","Valor","Motivo"],desistenciasPeriodo.map(v=>[brDateTime(v.desistiu_em),v.codigo_imovel,v.cliente_nome,getUser(v.pre_atendimento_id)?.nome||"",mostradorLabel(v),getUser(v.desistiu_por)?.nome||"",brMoney(v.valor_proposta),v.desistiu_motivo]));
+    if(selectedReport("produtividade"))section("Produtividade do Fechamento",["Usuário","Visitas totais","Visitas concluídas","Checklists enviados","Checklists respondidos"],produtividadeFechamentoTabela.map(r=>[r.nome,r.visitas_total,r.visitas_concluidas,r.checklist_enviados,r.checklist_respondidos]));
+    if(selectedReport("fechamento"))section("Relatório de fechamento",["Usuário","Pós OK","Avançou fechamento","Contratos","Conversão"],fechamentoReportRows.map(r=>[r.nome,r.pos_ok,r.fechamento,r.contratos,r.conversao]));
+    if(selectedReport("acoes"))section("Histórico de ações",["Horário da ação","Usuário","Perfil","Ação","Imóvel","Cliente","Data da visita","Status anterior","Status novo","Valor","Observação"],reportActionRows.map(a=>{
+      const v=visitas.find(x=>x.id===a.visita_id);const u=getUser(a.usuario_id);
+      return [actionTimeDisplay(a),u?.nome||"",ROLES[u?.tipo]||u?.tipo||"",a.tipo_acao,v?.codigo_imovel||"",v?.cliente_nome||"",v?.data_visita||"",statusLabel(a.status_anterior),statusLabel(a.status_novo),brMoney(a.valor_proposta),a.observacao||""];
+    }));
+    if(selectedReport("metas"))section("Metas diárias",["Data","Responsável","Confirmadas/realizadas","Meta","Faltam","Resultado"],metaReportRows.map(r=>[r.date,r.nome,r.total,r.target,Math.max(0,r.target-r.total),r.total>=r.target?"Atingida":"Pendente"]));
+    STATUS.forEach(([id,label])=>{if(selectedReport("status:"+id))section(label+" — detalhes",detailHeader,reportStatusVisits(id).map(detailRow));});
+    exportCsv(`castan-relatorios-${reportStart}-a-${reportEnd}.csv`,rows);
   }
 
   const canManageOwnerForms = Boolean(user&&(isAdmin||isGestor||isFechamento||isContratos));
@@ -3189,7 +3369,7 @@ function exportReport(){
 
   function openVisit(v){
     const somenteLeitura = !isAdmin && (v.status==="cancelada" || !canEditVisit(v));
-    setModalVisit({...v,mostrador_id:isVisitown(v)?VISITOWN_ID:v.mostrador_id,valor_proposta:v.valor_proposta||"",somenteLeitura});
+    setModalVisit({...v,statusOriginal:v.status,mostrador_id:isVisitown(v)?VISITOWN_ID:v.mostrador_id,valor_proposta:v.valor_proposta||"",somenteLeitura});
   }
 
   const unread=notificacoes.filter(n=>n.usuario_id===user?.id&&!n.lida).length;
@@ -3390,6 +3570,10 @@ function exportReport(){
               <Metric title="Reservas Canceladas" value={visitas.filter(v=>v.status==="reserva_cancelada").length} onClick={()=>{setFilterStatus("reserva_cancelada");setView("lista")}}/>
             </section>
 
+            {(isAdmin||isGestor||isPre)&&<DailyGoals
+              date={metaDate} setDate={setMetaDate} visits={visitas}
+              users={usuarios.filter(u=>u.tipo==="pre_atendimento"&&u.ativo!==false)}
+              onlyUser={isPre?user.id:null}/>}
             <DashboardFilters
               dashboardPeriod={dashboardPeriod}
               setDashboardPeriod={setDashboardPeriod}
@@ -3711,7 +3895,7 @@ function exportReport(){
             <Card title="Visitas enviadas para fechamento">
               <p className="hint">Consulta das visitas que foram marcadas como Check list OK pela equipe de fechamento.</p>
               {visitasFechamentoConsulta.map(v=>
-                <VisitCard key={v.id} v={{...v,somenteLeitura:true}} getUser={getUser} colorForUser={colorForVisit} onClick={()=>setModalVisit({...v,valor_proposta:v.valor_proposta||"",somenteLeitura:true})}/>
+                <VisitCard key={v.id} v={{...v,somenteLeitura:true}} getUser={getUser} colorForUser={colorForVisit} onClick={()=>setModalVisit({...v,statusOriginal:v.status,mostrador_id:isVisitown(v)?VISITOWN_ID:v.mostrador_id,valor_proposta:v.valor_proposta||"",somenteLeitura:!isFechamento})}/>
               )}
               {!visitasFechamentoConsulta.length&&<Empty text="Nenhuma visita enviada para fechamento."/>}
             </Card>
@@ -3747,13 +3931,42 @@ function exportReport(){
 
           {view==="relatorios"&&canViewReports&&
             <Card title="Relatórios">
-              <div className="reportbar">
-                <label><span>De</span><input type="date" value={reportStart} onChange={e=>setReportStart(e.target.value)}/></label>
-                <label><span>Até</span><input type="date" value={reportEnd} onChange={e=>setReportEnd(e.target.value)}/></label>
-                <button className="btn primary" onClick={exportReport}>Exportar CSV/Excel</button>
+              <div className="reportbar report-filter-bar">
+                <label><span>De</span><input type="date" value={reportStart} onChange={e=>{resetGeneratedReports();setReportStart(e.target.value)}}/></label>
+                <label><span>Até</span><input type="date" value={reportEnd} onChange={e=>{resetGeneratedReports();setReportEnd(e.target.value)}}/></label>
+                <label><span>Colaborador</span><select value={reportUser} onChange={e=>{resetGeneratedReports();setReportActorKey("");setReportActorError("");setReportUser(e.target.value)}}>
+                  <option value="all">Todos</option>
+                  {usuarios.map(u=><option key={u.id} value={u.id}>{u.nome} — {ROLES[u.tipo]||u.tipo}{u.ativo===false?" (Inativo)":""}</option>)}
+                  <option value={VISITOWN_ID}>{VISITOWN_LABEL}</option>
+                </select></label>
               </div>
-
-              <section className="report-section">
+              {!reportDateValid&&<p className="report-error">Selecione um período válido.</p>}
+              {reportDateValid&&reportUser!=="all"&&!actorFilterReady&&<p className={reportActorError?"report-error":"hint"}>{reportActorError?"Não foi possível carregar o filtro: "+reportActorError:"Consultando vínculos do colaborador..."}</p>}
+              {reportDateValid&&actorFilterReady&&<section className="report-section">
+                <h2>Relatório de Funil</h2>
+                <p className="hint">Distribuição pelo estado atual e data da visita. Desistências são exibidas separadamente dos demais estados.</p>
+                <FunnelReport rows={funilRows}/>
+              </section>}
+              <section className="report-section report-picker">
+                <div className="report-section-head">
+                  <div><h2>Gerar relatórios</h2><p className="hint">Escolha os módulos que deseja visualizar e exportar. O filtro considera vínculos com a visita ou ações do colaborador no período.</p></div>
+                  <div className="report-picker-buttons">
+                    <button className="btn ghost" disabled={reportBusy} onClick={()=>{resetGeneratedReports();setReportSelected(REPORT_OPTIONS.map(([id])=>id))}}>Selecionar todos</button>
+                    <button className="btn ghost" disabled={reportBusy} onClick={()=>{resetGeneratedReports();setReportSelected([])}}>Limpar seleção</button>
+                  </div>
+                </div>
+                <div className="report-options-grid">
+                  {REPORT_OPTIONS.map(([id,label])=><label key={id} className={`report-option ${reportSelected.includes(id)?"selected":""}`}>
+                    <input type="checkbox" checked={reportSelected.includes(id)} disabled={reportBusy} onChange={()=>toggleReport(id)}/>{label}
+                  </label>)}
+                </div>
+                <div className="report-picker-buttons">
+                  <button className="btn primary" disabled={!reportSelected.length||reportBusy||!reportDateValid||!actorFilterReady||reportActorLoading} onClick={generateReports}>{reportBusy?"Gerando...":`Gerar relatório (${reportSelected.length})`}</button>
+                  <button className="btn ghost" disabled={!reportGenerated.length||reportBusy} onClick={exportReport}>Exportar selecionados CSV/Excel</button>
+                </div>
+                {!reportGenerated.length&&!reportBusy&&<p className="hint">Nenhum relatório adicional gerado.</p>}
+              </section>
+              {selectedReport("executivo")&&<section className="report-section">
                 <h2>Dashboard Executivo</h2>
                 <div className="report-kpis">
                   <Metric title="Total de visitas" value={totalRelatorio}/>
@@ -3766,6 +3979,7 @@ function exportReport(){
                   <Metric title="Fechamento" value={fechamentoRel}/>
                   <Metric title="Contratos" value={contratosRel}/>
                   <Metric title="Desistiu" value={desistiuRel}/>
+                  <Metric title="Voltou para atendimento" value={retornosRel}/>
                 </div>
 
                 <div className="report-grid">
@@ -3773,19 +3987,23 @@ function exportReport(){
                   <PieReport title="Análise de cancelamentos" rows={motivoCancelamentoRows} labelKey="motivo" valueKey="total"/>
                 </div>
 
-                <h3>Taxas de conversão</h3>
+              </section>}
+              {selectedReport("conversao")&&<section className="report-section">
+                <h2>Taxas de conversão</h2>
+                <p className="hint">Razões entre estados atuais, conforme relatório anterior; não representam conversão histórica por transição.</p>
                 <ConversionGrid rows={funilConversoes}/>
-              </section>
+              </section>}
 
-              <section className="report-section">
-                <h2>Relatório existente</h2>
-                <h3>Por responsável pelo agendamento</h3>
+              {selectedReport("pre")&&<section className="report-section">
+                <h2>Por responsável pelo agendamento</h2>
                 <ReportTable rows={reportByPre}/>
-                <h3>Por mostrador</h3>
+              </section>}
+              {selectedReport("mostrador")&&<section className="report-section">
+                <h2>Por mostrador</h2>
                 <ReportTable rows={reportByMostrador}/>
-              </section>
+              </section>}
 
-              <section className="report-section fotos-anuncio-report">
+              {selectedReport("fotos")&&<section className="report-section fotos-anuncio-report">
                 <div className="report-section-head">
                   <div>
                     <h2>📸 Fotos para anúncio</h2>
@@ -3802,29 +4020,30 @@ function exportReport(){
                 </div>
                 <h3>Por mostrador</h3>
                 <SimpleBars rows={fotosAnuncioPorMostrador.map(r=>({id:r.nome,label:r.nome,total:r.total}))}/>
-              </section>
+              </section>}
 
-              <section className="report-section report-export-card">
+              {selectedReport("imovel")&&<section className="report-section report-export-card">
                 <div>
                   <h2>Visitas por Imóvel</h2>
-                  <p className="hint">Exporta a relação de imóveis e quantidade de visitas comerciais no período selecionado. Reservas e cancelamentos não entram na contagem.</p>
+                  <p className="hint">Relação de imóveis e quantidade de visitas comerciais. Reservas e cancelamentos não entram na contagem.</p>
+                  <div className="table-scroll" style={{maxHeight:360,overflow:"auto"}}><table className="report-table"><thead><tr><th>Imóvel</th><th>Visitas</th></tr></thead><tbody>{visitasPorImovelRows.map(r=><tr key={r.codigo}><td>{r.codigo}</td><td>{r.total}</td></tr>)}</tbody></table></div>
                 </div>
                 <button className="btn primary" onClick={exportVisitasPorImovel}>
                   Exportar Visitas por Imóvel
                 </button>
-              </section>
+              </section>}
 
-              <section className="report-section">
+              {selectedReport("cancelamentos")&&<section className="report-section">
                 <h2>Análise de Cancelamentos</h2>
                 <CancelReasonTable rows={motivoCancelamentoRows} total={canceladasRel} outrosDetalhes={outrosCancelamentoDetalhes}/>
-              </section>
+              </section>}
 
-              <section className="report-section">
+              {selectedReport("reservas")&&<section className="report-section">
                 <h2>Análise de Cancelamento de Reservas de Agenda</h2>
                 <CancelReasonTable rows={motivoReservaCanceladaRows} total={reservasCanceladasRel} outrosDetalhes={outrosReservaCanceladaDetalhes}/>
-              </section>
+              </section>}
 
-              <section className="report-section">
+              {selectedReport("revisitas")&&<section className="report-section">
                 <h2>Análise de Revisitas</h2>
                 <p className="hint">Mostra clientes que retornaram ao mesmo imóvel. A identificação usa telefone do cliente + código do imóvel.</p>
                 <div className="report-kpis">
@@ -3833,9 +4052,9 @@ function exportReport(){
                   <Metric title="Clientes/imóveis revisitados" value={revisitaReportRows.length}/>
                 </div>
                 <RevisitTable rows={revisitaReportRows}/>
-              </section>
+              </section>}
 
-              <section className="report-section desistencias-report-section">
+              {selectedReport("desistencias")&&<section className="report-section desistencias-report-section">
                 <div className="report-section-head">
                   <div>
                     <h2>Locações que desistiram</h2>
@@ -3864,9 +4083,9 @@ function exportReport(){
                     </tbody>
                   </table>
                 </div>
-              </section>
+              </section>}
 
-              <section className="report-section fechamento-produtividade-section">
+              {selectedReport("produtividade")&&<section className="report-section fechamento-produtividade-section">
                 <h2>Produtividade da Equipe de Fechamento</h2>
                 <p className="hint">
                   Período: {String(reportStart||"").split("-").reverse().join("/")} a {String(reportEnd||"").split("-").reverse().join("/")}.
@@ -3881,23 +4100,32 @@ function exportReport(){
                   rows={produtividadeFechamentoTabela}
                   onOpen={abrirDetalheFechamento}
                 />
-              </section>
+              </section>}
 
-              <section className="report-section">
+              {selectedReport("fechamento")&&<section className="report-section">
                 <h2>Relatório de Fechamento</h2>
                 <FechamentoTable rows={fechamentoReportRows}/>
-              </section>
+              </section>}
 
-              <section className="report-section">
-                <h2>Relatório de Funil</h2>
-                <FunnelReport rows={funilRows}/>
-                <ConversionGrid rows={funilConversoes}/>
-              </section>
 
-              <section className="report-section">
+              {selectedReport("acoes")&&<section className="report-section">
                 <h2>Horário das ações</h2>
-                <ActionTable acoes={acoes} visitas={visitas} getUser={getUser} reportStart={reportStart} reportEnd={reportEnd}/>
-              </section>
+                <ActionTable acoes={reportActionRows} visitas={visitas} getUser={getUser} reportStart={reportStart} reportEnd={reportEnd}/>
+              </section>}
+              {selectedReport("metas")&&<section className="report-section">
+                <h2>Metas diárias</h2>
+                <p className="hint">Visitas confirmadas ou realizadas por data. A meta da equipe (10) é exibida com todos os colaboradores; a individual é de 3.</p>
+                <div className="table-scroll"><table className="report-table"><thead><tr><th>Data</th><th>Responsável</th><th>Realizadas/confirmadas</th><th>Meta</th><th>Resultado</th></tr></thead><tbody>
+                  {metaReportRows.map(r=><tr key={r.date+"|"+r.nome}><td>{r.date.split("-").reverse().join("/")}</td><td>{r.nome}</td><td>{r.total}</td><td>{r.target}</td><td className={r.total>=r.target?"goal-text-ok":"goal-text-missing"}>{r.total>=r.target?"Atingida":`Faltam ${r.target-r.total}`}</td></tr>)}
+                </tbody></table></div>
+              </section>}
+              {STATUS.filter(([id])=>selectedReport("status:"+id)).map(([id,label])=><section className="report-section" key={id}>
+                <h2>{label} — detalhes ({reportStatusVisits(id).length})</h2>
+                <div className="table-scroll"><table className="report-table"><thead><tr>{detailHeader.map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
+                  {reportStatusVisits(id).map(v=><tr key={v.id}>{detailRow(v).map((value,i)=><td key={i}>{i===2?<button className="link-button" onClick={()=>openVisit(v)}>{value||"—"}</button>:value||"—"}</td>)}</tr>)}
+                  {!reportStatusVisits(id).length&&<tr><td colSpan={detailHeader.length}>Nenhum registro encontrado.</td></tr>}
+                </tbody></table></div>
+              </section>)}
             </Card>
           }
 
@@ -3997,6 +4225,7 @@ function exportReport(){
         isAdmin={isAdmin}
         isGestor={isGestor}
         isMostrador={isMostrador}
+        isPre={isPre}
         isFechamento={isFechamento}
         isContratos={isContratos}
         canDeleteVisits={canDeleteVisits}
@@ -4292,6 +4521,7 @@ function VisitCard({v,getUser,colorForUser,onClick}){
       <p>Pré: {getUser(v.pre_atendimento_id)?.nome||"-"} | Mostrador: {(isVisitownRegistro(v)?VISITOWN_LABEL:(getUser(v.mostrador_id)?.nome||"-"))}</p>
       <p>Cliente: {v.cliente_contato||"-"} | PP: {v.proprietario_nome||"-"}</p>
       {v.status==="cancelada"&&v.motivo_cancelamento&&<p>Motivo: {v.motivo_cancelamento}{v.motivo_cancelamento==="outros"&&v.motivo_cancelamento_outros?` — ${v.motivo_cancelamento_outros}`:""}</p>}
+      {v.status===RETORNO_ATENDIMENTO&&<p className="retorno-motivo"><strong>Motivo do retorno:</strong> {v.motivo_retorno_atendimento||"—"}</p>}
       {v.observacao&&<p>Obs.: {v.observacao}</p>}
 
       {v.endereco_imovel && (
@@ -4866,6 +5096,31 @@ function FechamentoDetalheModal({detalhe,onClose}){
   </div>;
 }
 
+function DailyGoals({date,setDate,visits,users,onlyUser}){
+  const eligible=visits.filter(v=>v.data_visita===date&&contaMeta(v));
+  const team=eligible.filter(v=>users.some(u=>u.id===v.pre_atendimento_id)).length;
+  const persons=users.filter(u=>!onlyUser||u.id===onlyUser);
+  const shift=delta=>{const d=new Date((date||todayISO())+"T12:00:00");d.setDate(d.getDate()+delta);setDate(dateStr(d));};
+  const goal=(name,total,target,key)=> <div key={key} className={`daily-goal ${total>=target?"goal-achieved":"goal-pending"}`}>
+    <div className="daily-goal-head"><strong>{name}</strong><b>{total}/{target}</b></div>
+    <div className="daily-goal-track"><i style={{width:`${Math.min(100,total/target*100)}%`}}/></div>
+    <span>{total>=target?"Meta atingida":`Faltam ${target-total} visita(s)`}</span>
+  </div>;
+  return <Card title="Meta diária de visitas">
+    <div className="goal-date-controls">
+      <button className="btn ghost" onClick={()=>shift(-1)} aria-label="Dia anterior">‹</button>
+      <input type="date" aria-label="Data da meta" value={date} onChange={e=>setDate(e.target.value||todayISO())}/>
+      <button className="btn ghost" onClick={()=>shift(1)} aria-label="Próximo dia">›</button>
+      <button className="btn ghost" onClick={()=>setDate(todayISO())}>Hoje</button>
+    </div>
+    <div className="daily-goals-grid">
+      {goal("Meta da equipe",team,10,"team")}
+      {persons.map(u=>goal(u.nome,eligible.filter(v=>v.pre_atendimento_id===u.id).length,3,u.id))}
+    </div>
+    <p className="hint">Por data da visita: confirmadas, realizadas e etapas posteriores. Fotos, reservas, canceladas e não comparecimentos não contam. Meta da equipe: pré-atendimentos ativos.</p>
+  </Card>;
+}
+
 function FunnelReport({rows}){
   const max=Math.max(1,...rows.map(r=>Number(r.total||0)));
   return <div className="funnel-report">
@@ -4873,7 +5128,7 @@ function FunnelReport({rows}){
       <div className="funnel-row" key={r.etapa}>
         <span>{r.etapa}</span>
         <div className="funnel-bar">
-          <i style={{width:`${Math.max(4,(Number(r.total||0)/max)*100)}%`}}/>
+          <i style={{width:`${(Number(r.total||0)/max)*100}%`}}/>
         </div>
         <strong>{r.total}</strong>
       </div>
@@ -4909,8 +5164,8 @@ function ActionTable({acoes,visitas,getUser,reportStart,reportEnd}){
   </div>;
 }
 
-function VisitModal({f,setF,onClose,onSave,onDelete,onCancelVisit,isAdmin,isGestor,isMostrador,isFechamento,isContratos,canDeleteVisits,canStatusAvancouFechamento,canStatusPosOk,canStatusContrato,preUsers,mostradores,editing,acoes=[],fotos=[],getUser,onCaptureLocation,onUploadFiles,onCheckRevisit}){
-  const readOnly = Boolean(f.somenteLeitura) && !isAdmin && !isGestor && !isContratos;
+function VisitModal({f,setF,onClose,onSave,onDelete,onCancelVisit,isAdmin,isGestor,isMostrador,isPre,isFechamento,isContratos,canDeleteVisits,canStatusAvancouFechamento,canStatusPosOk,canStatusContrato,preUsers,mostradores,editing,acoes=[],fotos=[],getUser,onCaptureLocation,onUploadFiles,onCheckRevisit}){
+  const readOnly = Boolean(f.somenteLeitura) && (f.statusOriginal===RETORNO_ATENDIMENTO||(!isAdmin&&!isGestor&&!isContratos));
   const limited=readOnly;
   const historico=(acoes||[]).filter(a=>a.visita_id===f.id);
   const visitFotos=(fotos||[]).filter(x=>x.visita_id===f.id);
@@ -4926,6 +5181,10 @@ function VisitModal({f,setF,onClose,onSave,onDelete,onCancelVisit,isAdmin,isGest
   }
 
   const statusOptions = STATUS.filter(([id])=>{
+    if(id===RETORNO_ATENDIMENTO){
+      return f.statusOriginal===RETORNO_ATENDIMENTO || (editing&&(isAdmin||isGestor||isFechamento)&&STATUS_RETORNAVEIS.includes(f.statusOriginal)&&isVisitaComercial(f)&&!f.desistiu&&!f.contrato_fechado);
+    }
+    if(id===f.statusOriginal)return true;
     if(isAdmin) return true;
     if(f.tipo_agendamento===TIPO_FOTO_ANUNCIO){
       return ["agendada","confirmada","concluida","cancelada","remarcada"].includes(id);
@@ -5023,9 +5282,17 @@ function VisitModal({f,setF,onClose,onSave,onDelete,onCancelVisit,isAdmin,isGest
         />
         {(f.tipo_agendamento!==TIPO_FOTO_ANUNCIO||editing)&&
           <Select label="Status *" value={f.status} disabled={limited} onChange={v=>setF({...f,status:v,motivo_cancelamento:["cancelada","reserva_cancelada"].includes(v)?f.motivo_cancelamento:"",
-      motivo_cancelamento_outros:["cancelada","reserva_cancelada"].includes(v)?f.motivo_cancelamento_outros:""})} options={statusOptions}/>
+      motivo_cancelamento_outros:["cancelada","reserva_cancelada"].includes(v)?f.motivo_cancelamento_outros:"",
+      ...(v===RETORNO_ATENDIMENTO?{checklist:false,checklist_ok:false,contrato_fechado:false,desistiu:false,motivo_retorno_atendimento:f.statusOriginal===RETORNO_ATENDIMENTO?f.motivo_retorno_atendimento:""}:{})})} options={statusOptions}/>
         }
 
+        {f.motivo_retorno_atendimento&&f.status!==RETORNO_ATENDIMENTO&&<div className="retorno-atendimento-box full"><strong>Último retorno ao atendimento</strong><p>{f.motivo_retorno_atendimento}</p></div>}
+        {f.status===RETORNO_ATENDIMENTO&&<div className="retorno-atendimento-box full">
+          <strong>Retorno ao pré-atendimento original: {getUser(f.pre_atendimento_id)?.nome||"Não identificado"}</strong>
+          <p>O retorno retira a visita do fluxo de fechamento e contratos. Os dados originais e anexos são preservados; alterações nos demais campos não serão aplicadas neste retorno.</p>
+          <label><span>Motivo do retorno *</span><textarea value={f.motivo_retorno_atendimento||""} disabled={limited||f.statusOriginal===RETORNO_ATENDIMENTO} onChange={e=>setF({...f,motivo_retorno_atendimento:e.target.value})} placeholder="Descreva o que precisa ser retomado no atendimento."/></label>
+          {f.statusOriginal===RETORNO_ATENDIMENTO&&<small>Para retomar o fluxo, selecione Concluída (se a visita já ocorreu) ou agende uma nova visita.</small>}
+        </div>}
         {isFechamento&&f.status==="avancou_fechamento"&&
           <label className="checkline">
             <input
@@ -5080,7 +5347,7 @@ function VisitModal({f,setF,onClose,onSave,onDelete,onCancelVisit,isAdmin,isGest
         
         {f.tipo_agendamento!==TIPO_FOTO_ANUNCIO&&<>
           {(isFechamento||isContratos||isGestor)&&<Field label="Valor da proposta *" type="number" value={f.valor_proposta||""} onChange={v=>setF({...f,valor_proposta:v})}/>}
-          {(isContratos||isGestor)&&
+          {f.status!==RETORNO_ATENDIMENTO&&(isContratos||isGestor)&&
             <label className="check">
               <input
                 type="checkbox"
@@ -5096,7 +5363,7 @@ function VisitModal({f,setF,onClose,onSave,onDelete,onCancelVisit,isAdmin,isGest
               Virou contrato
             </label>
           }
-          {(isAdmin||isFechamento||isContratos||isGestor)&&
+          {f.status!==RETORNO_ATENDIMENTO&&(isAdmin||isFechamento||isContratos||isGestor)&&
             <label className="check desistiu-check">
               <input
                 type="checkbox"
@@ -5137,7 +5404,7 @@ function VisitModal({f,setF,onClose,onSave,onDelete,onCancelVisit,isAdmin,isGest
           <p>{f.latitude&&f.longitude?`Localização capturada em ${f.geolocalizacao_data?brDateTime(f.geolocalizacao_data):"data não registrada"}`:"Nenhuma localização capturada."}</p>
           {f.latitude&&f.longitude&&<p><a href={mapLink(f.latitude,f.longitude)} target="_blank" rel="noreferrer">Abrir no Google Maps</a></p>}
           {f.endereco_imovel&&<p><a href={wazeAddressLink(f.endereco_imovel)} target="_blank" rel="noreferrer" className="waze-link">Abrir no Waze</a></p>}
-          {f.cliente_contato&&<p><a href={whatsappClienteLink(f)} target="_blank" rel="noreferrer" className="whatsapp-btn">Confirmar via WhatsApp</a></p>}
+          {whatsappClienteLink(f)&&<p><a href={whatsappClienteLink(f)} target="_blank" rel="noreferrer" className="whatsapp-btn">Confirmar via WhatsApp</a></p>}
           {!readOnly&&<button className="btn ghost" onClick={onCaptureLocation}><Navigation size={16}/> Capturar localização atual</button>}
         </div>
       </div>}
@@ -5269,7 +5536,7 @@ function ConfirmacaoVisitaPublica({token}){
     </div>;
   }
 
-  const encerrada=["cancelada","concluida","nao_apareceu","contrato","reserva_cancelada"].includes(visita.status);
+  const encerrada=["cancelada","concluida","nao_apareceu","contrato","reserva_cancelada",RETORNO_ATENDIMENTO].includes(visita.status);
   const jaConfirmada=visita.status==="confirmada";
 
   if(resultado==="confirmada"||jaConfirmada){
