@@ -5,7 +5,7 @@ import FeedbackVoz from "./FeedbackVoz";
 import {reservaEmConflito,ordenarBloqueiosRecentes,minutoHora} from "./agendaReservas.mjs";
 import { RefreshCw, Bell, Plus, Users, CalendarDays, ListChecks, BarChart3, Home, Save, X, Trash2, MapPin, Upload, Image as ImageIcon, Navigation, ClipboardCheck, FileText, Copy, ExternalLink, Download, MessageCircle } from "lucide-react";
 
-const APP_VERSION = "Castan Realtime v3.5.39-metas-periodo";
+const APP_VERSION = "Castan Realtime v3.5.40-agenda-mostradores";
 const VAPID_PUBLIC_KEY = "BN8EYhou9ichV7diogwMSgXFvDGMvnBq2VDErWy-K5PWmdp1auRYMejBDmB0i070fa2G6j3YD16Yqb2tjLISCEI";
 
 const VISITOWN_ID = "__visitown__";
@@ -3048,6 +3048,7 @@ const visitasCanceladasBase=visitas
 
   const minhaAgendaVisits=visitas
     .filter(v=>{
+      if(isMostrador)return v.mostrador_id===user?.id && ["agendada","confirmada"].includes(v.status);
       if(v.status===RETORNO_ATENDIMENTO)return isAdmin||isGestor||(isPre&&v.pre_atendimento_id===user?.id);
       if(v.desistiu&&(isFechamento||isContratos))return false;
       if(isFechamento){
@@ -3442,7 +3443,7 @@ const visitasCanceladasBase=visitas
   const navItems=[
     ["inicio",Home,"Inicial"],
     ["calendario",CalendarDays,"Calendário"],
-    ...(isFechamento?[["minha_agenda",CalendarDays,"Minha agenda"]]:[]),
+    ...((isFechamento||isMostrador)?[["minha_agenda",CalendarDays,"Minha agenda"]]:[]),
     ["bloquear_agenda",CalendarDays,"Bloquear agenda"],
     ["central",BarChart3,"Central"],
     ["relatorios",BarChart3,"Relatórios"],
@@ -3800,6 +3801,14 @@ const visitasCanceladasBase=visitas
               <p className="hint">{fechamentoAgendaEscopo==="geral"?"Visitas comerciais no status Concluída de toda a equipe, incluindo as com desistência registrada.":"Visitas comerciais concluídas de todos os colaboradores, sem desistência, aguardando fechamento."}</p>
               {agendaFechamentoExibida.map(v=><VisitCard key={v.id} v={v} getUser={getUser} colorForUser={colorForVisit} onClick={()=>openVisit(v)}/>)}
               {!agendaFechamentoExibida.length&&<Empty text={fechamentoAgendaEscopo==="geral"?"Nenhuma visita concluída encontrada.":"Nenhuma visita aguardando fechamento."}/>}
+            </Card>
+          }
+
+          {view==="minha_agenda"&&isMostrador&&
+            <Card title="Minha agenda">
+              <p className="hint">Suas visitas e fotos para anúncio agendadas ou confirmadas.</p>
+              {minhaAgendaVisits.map(v=><VisitCard key={v.id} v={v} getUser={getUser} colorForUser={colorForVisit} onClick={()=>openVisit(v)}/>)}
+              {!minhaAgendaVisits.length&&<Empty text="Nenhuma visita ou foto agendada para sua agenda."/>}
             </Card>
           }
 
